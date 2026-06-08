@@ -1,0 +1,54 @@
+import { z } from "zod";
+
+export const createMatchRoomSchema = z.object({
+  game_slug: z.string().min(2).max(80).default("cod-mobile"),
+  ruleset_slug: z.string().min(2).max(120).default("cod-mobile-1v1-beta"),
+  entry_amount_minor: z.coerce.number().int().min(0).max(10_000_000),
+  commission_bps: z.coerce.number().int().min(0).max(3000).default(1000),
+  title: z.string().trim().min(2).max(120).optional(),
+  expires_at: z.string().datetime().optional(),
+  metadata: z.record(z.unknown()).optional()
+});
+
+export const transitionMatchRoomSchema = z.object({
+  to_status: z.enum([
+    "draft",
+    "open",
+    "awaiting_funding",
+    "funding_review",
+    "funded",
+    "active",
+    "awaiting_results",
+    "under_review",
+    "disputed",
+    "settlement_pending",
+    "completed",
+    "cancelled",
+    "refunded",
+    "voided"
+  ]),
+  reason: z.string().trim().min(3).max(160),
+  metadata: z.record(z.unknown()).optional()
+});
+
+export const joinMatchRoomSchema = z.object({
+  room_code: z.string().trim().min(4).max(16).transform((value) => value.toUpperCase())
+});
+
+export const listMatchRoomsQuerySchema = z.object({
+  status: z
+    .enum([
+      "open",
+      "awaiting_funding",
+      "funding_review",
+      "funded",
+      "active",
+      "under_review",
+      "disputed"
+    ])
+    .optional()
+});
+
+export const matchRoomParamsSchema = z.object({
+  id: z.string().uuid()
+});

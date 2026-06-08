@@ -1,0 +1,71 @@
+import type { Request, Response } from "express";
+import { settlementService } from "../services/settlementService.js";
+import type { PayoutStatus, RefundStatus, SettlementStatus } from "../types/domain.js";
+import { AppError } from "../utils/AppError.js";
+import { ok } from "../utils/apiResponse.js";
+
+function requireUser(req: Request) {
+  if (!req.authUser) throw new AppError("Authentication is required.", 401, "AUTH_REQUIRED");
+  return req.authUser;
+}
+
+function requiredParam(value: unknown, name: string) {
+  if (typeof value !== "string") {
+    throw new AppError(`Route parameter ${name} is required.`, 400, "ROUTE_PARAM_REQUIRED");
+  }
+
+  return value;
+}
+
+export const settlementController = {
+  reserveSettlement: async (req: Request, res: Response) => {
+    const result = await settlementService.reserveSettlement({
+      matchRoomId: req.body.match_room_id,
+      actor: requireUser(req),
+      notes: req.body.notes
+    });
+    res.status(201).json(ok(result));
+  },
+
+  completePayout: async (req: Request, res: Response) => {
+    const result = await settlementService.completePayout({
+      payoutId: requiredParam(req.params.id, "id"),
+      actor: requireUser(req),
+      payoutReference: req.body.payout_reference
+    });
+    res.json(ok(result));
+  },
+
+  reserveRefunds: async (req: Request, res: Response) => {
+    const result = await settlementService.reserveRefunds({
+      matchRoomId: req.body.match_room_id,
+      actor: requireUser(req),
+      reason: req.body.reason
+    });
+    res.status(201).json(ok(result));
+  },
+
+  completeRefund: async (req: Request, res: Response) => {
+    const refund = await settlementService.completeRefund({
+      refundId: requiredParam(req.params.id, "id"),
+      actor: requireUser(req),
+      refundReference: req.body.refund_reference
+    });
+    res.json(ok({ refund }));
+  },
+
+  settlements: async (req: Request, res: Response) => {
+    const settlements = await settlementService.listSettlements(req.query.status as SettlementStatus | undefined);
+    res.json(ok({ settlements }));
+  },
+
+  payouts: async (req: Request, res: Response) => {
+    const payouts = await settlementService.listPayouts(req.query.status as PayoutStatus | undefined);
+    res.json(ok({ payouts }));
+  },
+
+  refunds: async (req: Request, res: Response) => {
+    const refunds = await settlementService.listRefunds(req.query.status as RefundStatus | undefined);
+    res.json(ok({ refunds }));
+  }
+};

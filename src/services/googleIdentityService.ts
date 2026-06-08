@@ -1,0 +1,37 @@
+import { createRemoteJWKSet, jwtVerify } from "jose";
+import { env } from "../config/env.js";
+import { AppError } from "../utils/AppError.js";
+
+const googleJwks = createRemoteJWKSet(new URL("https://www.googleapis.com/oauth2/v3/certs"));
+
+type GoogleClaims = {
+  sub?: string;
+  email?: string;
+  email_verified?: boolean;
+  name?: string;
+  picture?: string;
+};
+
+export async function verifyGoogleIdToken(idToken: string) {
+  if (!env.GOOGLE_CLIENT_ID) {
+    throw new AppError("Google sign-in is not configured.", 503, "GOOGLE_AUTH_NOT_CONFIGURED");
+  }
+
+  const { payload } = await jwtVerify(idToken, googleJwks, {
+    audience: env.GOOGLE_CLIENT_ID,
+    issuer: ["https://accounts.google.com", "accounts.google.com"]
+  });
+  const claims = payload as GoogleClaims;
+
+  if (!claims.sub || !claims.email || claims.email_verified !== true) {
+    throw new AppError("Google account could not be verified.", 401, "GOOGLE_ACCOUNT_NOT_VERIFIED");
+  }
+
+  return {
+    sub: claims.sub,
+    email: claims.email.toLowerCase(),
+    emailVerified: true,
+    displayName: claims.name,
+    avatarUrl: claims.picture
+  };
+}

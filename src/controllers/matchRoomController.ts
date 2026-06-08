@@ -1,0 +1,84 @@
+import type { Request, Response } from "express";
+import { matchRoomService } from "../services/matchRoomService.js";
+import type { MatchRoomStatus } from "../types/domain.js";
+import { AppError } from "../utils/AppError.js";
+import { ok } from "../utils/apiResponse.js";
+
+function requiredParam(value: unknown, name: string) {
+  if (typeof value !== "string") {
+    throw new AppError(`Route parameter ${name} is required.`, 400, "ROUTE_PARAM_REQUIRED");
+  }
+
+  return value;
+}
+
+function requireUser(req: Request) {
+  if (!req.authUser) {
+    throw new AppError("Authentication is required.", 401, "AUTH_REQUIRED");
+  }
+
+  return req.authUser;
+}
+
+export const matchRoomController = {
+  list: async (req: Request, res: Response) => {
+    res.json(ok({ rooms: await matchRoomService.listLobby(req.query.status as MatchRoomStatus | undefined) }));
+  },
+
+  create: async (req: Request, res: Response) => {
+    const room = await matchRoomService.createRoom({
+      gameSlug: req.body.game_slug as string,
+      rulesetSlug: req.body.ruleset_slug as string,
+      actor: requireUser(req),
+      entryAmountMinor: req.body.entry_amount_minor as number,
+      commissionBps: req.body.commission_bps as number,
+      title: req.body.title as string | undefined,
+      metadata: req.body.metadata as Record<string, unknown> | undefined,
+      expiresAt: req.body.expires_at ? new Date(req.body.expires_at as string) : undefined
+    });
+
+    res.status(201).json(ok({ room }));
+  },
+
+  open: async (req: Request, res: Response) => {
+    const room = await matchRoomService.openRoom(
+      requiredParam(req.params.id, "id"),
+      requireUser(req)
+    );
+
+    res.json(ok({ room }));
+  },
+
+  join: async (req: Request, res: Response) => {
+    const result = await matchRoomService.joinRoomByCode(req.body.room_code, requireUser(req));
+    res.status(201).json(ok(result));
+  },
+
+  transition: async (req: Request, res: Response) => {
+    if (!req.authUser) throw new AppError("Authentication is required.", 401, "AUTH_REQUIRED");
+
+    const room = await matchRoomService.transitionRoom({
+      matchRoomId: requiredParam(req.params.id, "id"),
+      toStatus: req.body.to_status,
+      actor: req.authUser,
+      reason: req.body.reason,
+      metadata: req.body.metadata
+    });
+
+    res.json(ok({ room }));
+  },
+
+  timeline: async (req: Request, res: Response) => {
+    const timeline = await matchRoomService.getTimeline(requiredParam(req.params.id, "id"));
+    res.json(ok(timeline));
+  },
+
+  tournamentCheckIn: async (req: Request, res: Response) => {
+    const result = await matchRoomService.checkInTournamentMatch(
+      requiredParam(req.params.id, "id"),
+      requireUser(req)
+    );
+
+    res.status(201).json(ok(result));
+  }
+};

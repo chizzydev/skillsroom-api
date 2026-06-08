@@ -1,0 +1,104 @@
+import { Router } from "express";
+import { fundingController } from "../controllers/fundingController.js";
+import { matchRoomController } from "../controllers/matchRoomController.js";
+import { resultController } from "../controllers/resultController.js";
+import { requireAuth } from "../middleware/requireAuth.js";
+import { requireRole } from "../middleware/requireRole.js";
+import { validateRequest } from "../middleware/validateRequest.js";
+import {
+  createMatchRoomSchema,
+  joinMatchRoomSchema,
+  listMatchRoomsQuerySchema,
+  matchRoomParamsSchema,
+  transitionMatchRoomSchema
+} from "../validators/matchRoomValidator.js";
+import { asyncHandler } from "../utils/asyncHandler.js";
+import { submitManualFundingSchema } from "../validators/fundingValidator.js";
+import { respondToResultClaimSchema, resultClaimParamsSchema, submitResultClaimSchema } from "../validators/resultValidator.js";
+
+export const matchRoomsRouter = Router();
+
+matchRoomsRouter.get(
+  "/",
+  requireAuth,
+  validateRequest({ query: listMatchRoomsQuerySchema }),
+  asyncHandler(matchRoomController.list)
+);
+
+matchRoomsRouter.post(
+  "/",
+  requireAuth,
+  validateRequest({ body: createMatchRoomSchema }),
+  asyncHandler(matchRoomController.create)
+);
+
+matchRoomsRouter.post(
+  "/join",
+  requireAuth,
+  validateRequest({ body: joinMatchRoomSchema }),
+  asyncHandler(matchRoomController.join)
+);
+
+matchRoomsRouter.get(
+  "/:id/timeline",
+  requireAuth,
+  validateRequest({ params: matchRoomParamsSchema }),
+  asyncHandler(matchRoomController.timeline)
+);
+
+matchRoomsRouter.post(
+  "/:id/tournament-check-in",
+  requireAuth,
+  validateRequest({ params: matchRoomParamsSchema }),
+  asyncHandler(matchRoomController.tournamentCheckIn)
+);
+
+matchRoomsRouter.get(
+  "/:id/funding",
+  requireAuth,
+  validateRequest({ params: matchRoomParamsSchema }),
+  asyncHandler(fundingController.roomFunding)
+);
+
+matchRoomsRouter.post(
+  "/:id/funding-submissions",
+  requireAuth,
+  validateRequest({ params: matchRoomParamsSchema, body: submitManualFundingSchema }),
+  asyncHandler(fundingController.submitForRoom)
+);
+
+matchRoomsRouter.get(
+  "/:id/results",
+  requireAuth,
+  validateRequest({ params: matchRoomParamsSchema }),
+  asyncHandler(resultController.roomResults)
+);
+
+matchRoomsRouter.post(
+  "/:id/result-claims",
+  requireAuth,
+  validateRequest({ params: matchRoomParamsSchema, body: submitResultClaimSchema }),
+  asyncHandler(resultController.submitClaim)
+);
+
+matchRoomsRouter.post(
+  "/result-claims/:id/responses",
+  requireAuth,
+  validateRequest({ params: resultClaimParamsSchema, body: respondToResultClaimSchema }),
+  asyncHandler(resultController.respond)
+);
+
+matchRoomsRouter.post(
+  "/:id/open",
+  requireAuth,
+  validateRequest({ params: matchRoomParamsSchema }),
+  asyncHandler(matchRoomController.open)
+);
+
+matchRoomsRouter.post(
+  "/:id/transitions",
+  requireAuth,
+  requireRole("moderator"),
+  validateRequest({ params: matchRoomParamsSchema, body: transitionMatchRoomSchema }),
+  asyncHandler(matchRoomController.transition)
+);

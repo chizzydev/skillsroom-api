@@ -1,0 +1,433 @@
+import { randomBytes } from "node:crypto";
+import { dbPool } from "../config/db.js";
+import type { Queryable } from "../db/dbTypes.js";
+import { appUserQueries } from "../db/queries/appUserQueries.js";
+import { gameQueries } from "../db/queries/gameQueries.js";
+import {
+  matchRoomQueries,
+  type CreateMatchRoomInput
+} from "../db/queries/matchRoomQueries.js";
+import { profileQueries } from "../db/queries/profileQueries.js";
+import type { AuthenticatedUser } from "../types/auth.js";
+import type { JsonRecord, MatchParticipant, MatchRoom, MatchRoomStatus } from "../types/domain.js";
+import { AppError } from "../utils/AppError.js";
+import { isProfileComplete } from "../utils/identity.js";
+import { communityReferralService } from "./communityReferralService.js";
+import { assertMatchTransition } from "./matchStateMachine.js";
+import { securityEventService } from "./securityEventService.js";
+
+function generateRoomCode() {
+  return randomBytes(5).toString("base64url").replace(/[^A-Z0-9]/gi, "").slice(0, 8).toUpperCase();
+}
+
+type CreateRoomInput = {
+  gameSlug: string;
+  rulesetSlug: string;
+  actor: AuthenticatedUser;
+  entryAmountMinor: number;
+  commissionBps: number;
+  title?: string;
+  metadata?: JsonRecord;
+  expiresAt?: Date;
+};
+
+type TransitionInput = {
+  matchRoomId: string;
+  toStatus: MatchRoomStatus;
+  actor: AuthenticatedUser;
+  reason: string;
+  metadata?: JsonRecord;
+};
+
+async function assertProfileReady(userId: string, db: Queryable = dbPool) {
+  const profile = await profileQueries.findProfileByUserId(userId, db);
+  const primaryCount = await profileQueries.countPrimaryGameAccounts(userId, db);
+
+  const complete = isProfileComplete({
+    username: profile?.username,
+    ageConfirmedAt: profile?.age_confirmed_at,
+    primaryGameAccountCount: primaryCount
+  });
+
+  if (!complete) {
+    throw new AppError(
+      "Complete your player profile and primary game account before using match rooms.",
+      409,
+      "PLAYER_PROFILE_INCOMPLETE",
+      {
+        missing: [
+          !profile?.username ? "username" : null,
+          !profile?.age_confirmed_at ? "age_confirmation" : null,
+          primaryCount <= 0 ? "primary_game_account" : null
+        ].filter(Boolean)
+      }
+    );
+  }
+}
+
+function assertRoomCreatorOrOperator(room: MatchRoom, actor: AuthenticatedUser) {
+  if (room.created_by_user_id === actor.id) return;
+  if (["moderator", "admin", "owner"].includes(actor.role)) return;
+
+  throw new AppError("Only the room creator or an operator can perform this action.", 403, "ROOM_ACTION_FORBIDDEN");
+}
+
+function metadataString(metadata: JsonRecord, key: string) {
+  const value = metadata[key];
+  return typeof value === "string" && value.length ? value : null;
+}
+
+export const matchRoomService = {
+  listLobby: async (status?: MatchRoomStatus) => matchRoomQueries.listLobby(status),
+
+  createRoom: async (input: CreateRoomInput): Promise<MatchRoom> => {
+    const client = await dbPool.connect();
+    try {
+      await client.query("BEGIN");
+      await appUserQueries.upsert(
+        {
+          id: input.actor.id,
+          email: input.actor.email,
+          role: input.actor.role,
+          status: input.actor.status
+        },
+        client
+      );
+      await assertProfileReady(input.actor.id, client);
+
+      const game = await gameQueries.findBySlug(input.gameSlug, client);
+      if (!game || game.status !== "active") {
+        throw new AppError("Game is not available.", 404, "GAME_NOT_AVAILABLE");
+      }
+
+      const ruleset = await gameQueries.findRulesetBySlug(game.id, input.rulesetSlug, client);
+      if (!ruleset || ruleset.status !== "active") {
+        throw new AppError("Ruleset is not available.", 404, "RULESET_NOT_AVAILABLE");
+      }
+
+      const roomInput: CreateMatchRoomInput = {
+        roomCode: generateRoomCode(),
+        gameId: game.id,
+        rulesetId: ruleset.id,
+        createdByUserId: input.actor.id,
+        entryAmountMinor: input.entryAmountMinor,
+        commissionBps: input.commissionBps,
+        title: input.title,
+        metadata: input.metadata,
+        expiresAt: input.expiresAt
+      };
+      const room = await matchRoomQueries.create(roomInput, client);
+
+      await matchRoomQueries.createParticipant(
+        {
+          matchRoomId: room.id,
+          userId: input.actor.id,
+          slot: "player_a",
+          metadata: { creator: true }
+        },
+        client
+      );
+
+      await matchRoomQueries.createStateEvent(
+        {
+          matchRoomId: room.id,
+          fromStatus: null,
+          toStatus: "draft",
+          actorUserId: input.actor.id,
+          reason: "room_created",
+          metadata: { game_slug: input.gameSlug, ruleset_slug: input.rulesetSlug }
+        },
+        client
+      );
+      await communityReferralService.refreshRewardStatusForUser(input.actor.id, client);
+
+      await client.query("COMMIT");
+      await securityEventService.record({
+        event: "match_room.created",
+        actor: input.actor,
+        message: "Match room created.",
+        metadata: { match_room_id: room.id, room_code: room.room_code }
+      });
+
+      return room;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  },
+
+  openRoom: async (matchRoomId: string, actor: AuthenticatedUser): Promise<MatchRoom> => {
+    const client = await dbPool.connect();
+    try {
+      await client.query("BEGIN");
+      const room = await matchRoomQueries.findByIdForUpdate(matchRoomId, client);
+      if (!room) throw new AppError("Match room was not found.", 404, "MATCH_ROOM_NOT_FOUND");
+
+      assertRoomCreatorOrOperator(room, actor);
+      assertMatchTransition(room.status, "open");
+
+      const updated = await matchRoomQueries.updateStatus(room.id, "open", client);
+      await matchRoomQueries.createStateEvent(
+        {
+          matchRoomId: room.id,
+          fromStatus: room.status,
+          toStatus: "open",
+          actorUserId: actor.id,
+          reason: "room_opened",
+          metadata: { room_code: room.room_code }
+        },
+        client
+      );
+      await communityReferralService.refreshRewardStatusForUser(actor.id, client);
+
+      await client.query("COMMIT");
+      await securityEventService.record({
+        event: "match_room.opened",
+        actor,
+        message: "Match room opened.",
+        metadata: { match_room_id: room.id, room_code: room.room_code }
+      });
+
+      return updated;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  },
+
+  joinRoomByCode: async (
+    roomCode: string,
+    actor: AuthenticatedUser
+  ): Promise<{ room: MatchRoom; participant: MatchParticipant }> => {
+    const client = await dbPool.connect();
+    try {
+      await client.query("BEGIN");
+      await appUserQueries.upsert(
+        {
+          id: actor.id,
+          email: actor.email,
+          role: actor.role,
+          status: actor.status
+        },
+        client
+      );
+      await assertProfileReady(actor.id, client);
+
+      const room = await matchRoomQueries.findByCodeForUpdate(roomCode, client);
+      if (!room) throw new AppError("Match room was not found.", 404, "MATCH_ROOM_NOT_FOUND");
+      if (room.status !== "open") {
+        throw new AppError("This room is not open for joining.", 409, "MATCH_ROOM_NOT_JOINABLE");
+      }
+      if (room.created_by_user_id === actor.id) {
+        throw new AppError("Room creator cannot join their own room as opponent.", 409, "CREATOR_CANNOT_JOIN");
+      }
+
+      const existing = await matchRoomQueries.findParticipant(room.id, actor.id, client);
+      if (existing?.participant_status === "joined") {
+        await client.query("COMMIT");
+        return { room, participant: existing };
+      }
+
+      const joinedCount = await matchRoomQueries.countJoinedParticipants(room.id, client);
+      if (joinedCount >= room.max_participants) {
+        throw new AppError("Match room is already full.", 409, "MATCH_ROOM_FULL");
+      }
+
+      const participant = await matchRoomQueries.createParticipant(
+        {
+          matchRoomId: room.id,
+          userId: actor.id,
+          slot: "player_b",
+          metadata: { joined_by_code: true }
+        },
+        client
+      );
+
+      const updatedRoom = await matchRoomQueries.updateStatus(room.id, "awaiting_funding", client);
+      await matchRoomQueries.createStateEvent(
+        {
+          matchRoomId: room.id,
+          fromStatus: room.status,
+          toStatus: "awaiting_funding",
+          actorUserId: actor.id,
+          reason: "opponent_joined",
+          metadata: { participant_id: participant.id }
+        },
+        client
+      );
+
+      await client.query("COMMIT");
+      await securityEventService.record({
+        event: "match_room.joined",
+        actor,
+        message: "Player joined match room.",
+        metadata: { match_room_id: room.id, room_code: room.room_code }
+      });
+
+      return { room: updatedRoom, participant };
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  },
+
+  transitionRoom: async (input: TransitionInput): Promise<MatchRoom> => {
+    const client = await dbPool.connect();
+    try {
+      await client.query("BEGIN");
+      await appUserQueries.upsert(
+        {
+          id: input.actor.id,
+          email: input.actor.email,
+          role: input.actor.role,
+          status: input.actor.status
+        },
+        client
+      );
+
+      const room = await matchRoomQueries.findByIdForUpdate(input.matchRoomId, client);
+      if (!room) {
+        throw new AppError("Match room was not found.", 404, "MATCH_ROOM_NOT_FOUND");
+      }
+
+      assertMatchTransition(room.status, input.toStatus);
+      const updated = await matchRoomQueries.updateStatus(room.id, input.toStatus, client);
+      await matchRoomQueries.createStateEvent(
+        {
+          matchRoomId: room.id,
+          fromStatus: room.status,
+          toStatus: input.toStatus,
+          actorUserId: input.actor.id,
+          reason: input.reason,
+          metadata: input.metadata
+        },
+        client
+      );
+
+      await client.query("COMMIT");
+      await securityEventService.record({
+        event: "match_room.transitioned",
+        actor: input.actor,
+        message: "Match room state changed.",
+        metadata: {
+          match_room_id: room.id,
+          from_status: room.status,
+          to_status: input.toStatus,
+          reason: input.reason
+        }
+      });
+
+      return updated;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  },
+
+  getTimeline: async (matchRoomId: string) => {
+    const room = await matchRoomQueries.findById(matchRoomId);
+    if (!room) {
+      throw new AppError("Match room was not found.", 404, "MATCH_ROOM_NOT_FOUND");
+    }
+
+    const [events, participants, tournament_match_check_ins] = await Promise.all([
+      matchRoomQueries.listStateEvents(matchRoomId),
+      matchRoomQueries.listParticipants(matchRoomId),
+      matchRoomQueries.listTournamentMatchCheckIns(matchRoomId)
+    ]);
+    return { room, participants, events, tournament_match_check_ins };
+  },
+
+  checkInTournamentMatch: async (matchRoomId: string, actor: AuthenticatedUser) => {
+    const client = await dbPool.connect();
+    try {
+      await client.query("BEGIN");
+      await appUserQueries.upsert(
+        {
+          id: actor.id,
+          email: actor.email,
+          role: actor.role,
+          status: actor.status
+        },
+        client
+      );
+
+      const room = await matchRoomQueries.findByIdForUpdate(matchRoomId, client);
+      if (!room) throw new AppError("Match room was not found.", 404, "MATCH_ROOM_NOT_FOUND");
+      const tournamentId = metadataString(room.metadata, "tournament_id");
+      const tournamentMatchId = metadataString(room.metadata, "tournament_match_id");
+      if (!tournamentId || !tournamentMatchId) {
+        throw new AppError("This room is not linked to a tournament match.", 409, "ROOM_NOT_TOURNAMENT_MATCH");
+      }
+      if (!["funded", "active", "awaiting_results", "under_review"].includes(room.status)) {
+        throw new AppError("This tournament match is not ready for player check-in.", 409, "TOURNAMENT_MATCH_CHECK_IN_CLOSED");
+      }
+
+      const participant = await matchRoomQueries.findParticipant(room.id, actor.id, client);
+      if (!participant || participant.participant_status !== "joined") {
+        throw new AppError("Only tournament match participants can check in.", 403, "ROOM_PARTICIPANT_REQUIRED");
+      }
+
+      const checkIn = await matchRoomQueries.createTournamentMatchCheckIn(
+        {
+          tournamentId,
+          tournamentMatchId,
+          matchRoomId: room.id,
+          participantId: participant.id,
+          userId: actor.id,
+          metadata: {
+            slot: participant.slot,
+            room_status: room.status,
+            source: "player_match_workspace"
+          }
+        },
+        client
+      );
+
+      await matchRoomQueries.createStateEvent(
+        {
+          matchRoomId: room.id,
+          fromStatus: room.status,
+          toStatus: room.status,
+          actorUserId: actor.id,
+          reason: "tournament_match_player_checked_in",
+          metadata: {
+            tournament_id: tournamentId,
+            tournament_match_id: tournamentMatchId,
+            participant_id: participant.id,
+            check_in_id: checkIn.id
+          }
+        },
+        client
+      );
+
+      await client.query("COMMIT");
+      await securityEventService.record({
+        event: "tournament_match.checked_in",
+        actor,
+        message: "Tournament match player checked in.",
+        metadata: {
+          tournament_id: tournamentId,
+          tournament_match_id: tournamentMatchId,
+          match_room_id: room.id,
+          participant_id: participant.id
+        }
+      });
+
+      return { check_in: checkIn };
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+};

@@ -1,0 +1,1964 @@
+import { dbPool } from "../../config/db.js";
+import type {
+  JsonRecord,
+  Tournament,
+  TournamentEntry,
+  TournamentHost,
+  TournamentHostRole,
+  TournamentHostStatus,
+  TournamentPrizeAllocation,
+  TournamentPrizeContribution,
+  TournamentPrizeStatus,
+  TournamentSettlement,
+  TournamentPayout,
+  TournamentRefund,
+  TournamentContributionStatus,
+  TournamentPrizeSource,
+  TournamentFormat,
+  TournamentScoringMode,
+  TournamentEntryType,
+  TournamentFeeMode,
+  TournamentEntryMember,
+  TournamentPrizeDistributionMode,
+  TournamentMatch,
+  TournamentMatchResultReview,
+  TournamentMatchSide,
+  TournamentRound,
+  TournamentStage,
+  TournamentStanding,
+  TournamentResultReviewDecision,
+  TournamentStageType,
+  TournamentStateEvent,
+  TournamentStatus
+} from "../../types/domain.js";
+import type { Queryable } from "../dbTypes.js";
+
+export type TournamentListFilters = {
+  status?: TournamentStatus;
+  format?: TournamentFormat;
+  gameId?: string;
+  limit?: number;
+};
+
+export type TournamentListRow = Tournament & {
+  game_slug: string;
+  game_name: string;
+  ruleset_slug: string | null;
+  registered_entry_count: number;
+  checked_in_entry_count: number;
+  approved_prize_contribution_minor: number;
+};
+
+export type TournamentDetail = TournamentListRow & {
+  entries: TournamentEntry[];
+  entry_members: TournamentEntryMember[];
+  stages: TournamentStage[];
+  rounds: TournamentRound[];
+  matches: TournamentMatch[];
+  match_sides: TournamentMatchSide[];
+  match_check_ins: unknown[];
+  standings: TournamentStanding[];
+  prize_allocations: TournamentPrizeAllocation[];
+  prize_contributions: TournamentPrizeContribution[];
+  hosts: Array<TournamentHost & { username?: string | null; display_name?: string | null }>;
+};
+
+export type TournamentMatchLinkCandidate = TournamentMatch & {
+  stage_name: string;
+  round_name: string;
+  round_number: number;
+  linked_room_code: string | null;
+};
+
+export type TournamentMatchSideWithEntry = TournamentMatchSide & {
+  entry_display_name: string | null;
+  entry_team_name: string | null;
+  captain_user_id: string | null;
+};
+
+export type TournamentMatchSideForStage = TournamentMatchSideWithEntry & {
+  tournament_match_status: TournamentMatch["status"];
+  round_id: string;
+  round_number: number;
+  bracket_path: string | null;
+};
+
+export type CreateTournamentInput = {
+  slug: string;
+  title: string;
+  description?: string;
+  gameId: string;
+  rulesetId?: string;
+  createdByUserId: string;
+  format: TournamentFormat;
+  entryType: TournamentEntryType;
+  feeMode: TournamentFeeMode;
+  scoringMode: TournamentScoringMode;
+  prizeDistributionMode: TournamentPrizeDistributionMode;
+  currency: string;
+  entryFeeAmountMinor: number;
+  sponsoredPrizePoolMinor: number;
+  guaranteedPrizePoolMinor: number;
+  commissionBps: number;
+  minEntries: number;
+  maxEntries: number;
+  teamSizeMin: number;
+  teamSizeMax: number;
+  registrationOpensAt?: Date;
+  registrationClosesAt?: Date;
+  startsAt?: Date;
+  endsAt?: Date;
+  settings?: JsonRecord;
+  metadata?: JsonRecord;
+};
+
+export const tournamentQueries = {
+  list: async (filters: TournamentListFilters = {}, db: Queryable = dbPool): Promise<TournamentListRow[]> => {
+    const result = await db.query<TournamentListRow>(
+      `SELECT
+         t.*,
+         g.slug AS game_slug,
+         g.name AS game_name,
+         r.slug AS ruleset_slug,
+         (
+           SELECT COUNT(*)::int
+           FROM tournament_entries te
+           WHERE te.tournament_id = t.id
+             AND te.status IN ('registered', 'checked_in', 'seeded', 'active', 'eliminated')
+         ) AS registered_entry_count,
+         (
+           SELECT COUNT(*)::int
+           FROM tournament_entries te
+           WHERE te.tournament_id = t.id
+             AND te.status IN ('checked_in', 'seeded', 'active', 'eliminated')
+         ) AS checked_in_entry_count,
+         (
+           SELECT COALESCE(SUM(tpc.amount_minor), 0)::int
+           FROM tournament_prize_contributions tpc
+           WHERE tpc.tournament_id = t.id
+             AND tpc.status = 'approved'
+         )
+           AS approved_prize_contribution_minor
+       FROM tournaments t
+       INNER JOIN games g ON g.id = t.game_id
+       LEFT JOIN match_rulesets r ON r.id = t.ruleset_id
+       WHERE ($1::tournament_status IS NULL OR t.status = $1)
+         AND ($2::tournament_format IS NULL OR t.format = $2)
+         AND ($3::uuid IS NULL OR t.game_id = $3)
+       ORDER BY t.starts_at NULLS LAST, t.created_at DESC
+       LIMIT $4`,
+      [filters.status ?? null, filters.format ?? null, filters.gameId ?? null, filters.limit ?? 50]
+    );
+
+    return result.rows;
+  },
+
+  create: async (input: CreateTournamentInput, db: Queryable = dbPool): Promise<Tournament> => {
+    const result = await db.query<Tournament>(
+      `INSERT INTO tournaments (
+         slug,
+         title,
+         description,
+         game_id,
+         ruleset_id,
+         created_by_user_id,
+         format,
+         entry_type,
+         fee_mode,
+         scoring_mode,
+         prize_distribution_mode,
+         currency,
+         entry_fee_amount_minor,
+         sponsored_prize_pool_minor,
+         guaranteed_prize_pool_minor,
+         commission_bps,
+         min_entries,
+         max_entries,
+         team_size_min,
+         team_size_max,
+         registration_opens_at,
+         registration_closes_at,
+         starts_at,
+         ends_at,
+         settings,
+         metadata
+       )
+       VALUES (
+         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+         $11, $12, $13, $14, $15, $16, $17, $18,
+         $19, $20, $21, $22, $23, $24, $25::jsonb, $26::jsonb
+       )
+       RETURNING *`,
+      [
+        input.slug,
+        input.title,
+        input.description ?? null,
+        input.gameId,
+        input.rulesetId ?? null,
+        input.createdByUserId,
+        input.format,
+        input.entryType,
+        input.feeMode,
+        input.scoringMode,
+        input.prizeDistributionMode,
+        input.currency,
+        input.entryFeeAmountMinor,
+        input.sponsoredPrizePoolMinor,
+        input.guaranteedPrizePoolMinor,
+        input.commissionBps,
+        input.minEntries,
+        input.maxEntries,
+        input.teamSizeMin,
+        input.teamSizeMax,
+        input.registrationOpensAt ?? null,
+        input.registrationClosesAt ?? null,
+        input.startsAt ?? null,
+        input.endsAt ?? null,
+        JSON.stringify(input.settings ?? {}),
+        JSON.stringify(input.metadata ?? {})
+      ]
+    );
+
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament creation failed.");
+    return row;
+  },
+
+  findByIdForUpdate: async (id: string, db: Queryable): Promise<Tournament | null> => {
+    const result = await db.query<Tournament>("SELECT * FROM tournaments WHERE id = $1 FOR UPDATE", [id]);
+    return result.rows[0] ?? null;
+  },
+
+  findById: async (id: string, db: Queryable = dbPool): Promise<Tournament | null> => {
+    const result = await db.query<Tournament>("SELECT * FROM tournaments WHERE id = $1", [id]);
+    return result.rows[0] ?? null;
+  },
+
+  upsertHost: async (
+    input: {
+      tournamentId: string;
+      userId: string;
+      role: TournamentHostRole;
+      status?: TournamentHostStatus;
+      permissions?: JsonRecord;
+      invitedByUserId?: string;
+      approvedByUserId?: string;
+      notes?: string;
+      metadata?: JsonRecord;
+    },
+    db: Queryable = dbPool
+  ): Promise<TournamentHost> => {
+    const result = await db.query<TournamentHost>(
+      `INSERT INTO tournament_hosts (
+         tournament_id,
+         user_id,
+         role,
+         status,
+         permissions,
+         invited_by_user_id,
+         approved_by_user_id,
+         approved_at,
+         notes,
+         metadata
+       )
+       VALUES ($1, $2, $3, COALESCE($4::tournament_host_status, 'active'), $5::jsonb, $6, $7, NOW(), $8, $9::jsonb)
+       ON CONFLICT (tournament_id, user_id, role)
+       DO UPDATE SET
+         status = EXCLUDED.status,
+         permissions = EXCLUDED.permissions,
+         approved_by_user_id = EXCLUDED.approved_by_user_id,
+         approved_at = NOW(),
+         notes = COALESCE(EXCLUDED.notes, tournament_hosts.notes),
+         metadata = tournament_hosts.metadata || EXCLUDED.metadata,
+         updated_at = NOW()
+       RETURNING *`,
+      [
+        input.tournamentId,
+        input.userId,
+        input.role,
+        input.status ?? "active",
+        JSON.stringify(input.permissions ?? {}),
+        input.invitedByUserId ?? null,
+        input.approvedByUserId ?? null,
+        input.notes ?? null,
+        JSON.stringify(input.metadata ?? {})
+      ]
+    );
+
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament host grant failed.");
+    return row;
+  },
+
+  listHosts: async (
+    tournamentId: string,
+    db: Queryable = dbPool
+  ): Promise<Array<TournamentHost & { username: string | null; display_name: string | null; email: string | null }>> => {
+    const result = await db.query<TournamentHost & { username: string | null; display_name: string | null; email: string | null }>(
+      `SELECT th.*, pp.username, pp.display_name, au.email
+       FROM tournament_hosts th
+       INNER JOIN app_users au ON au.id = th.user_id
+       LEFT JOIN player_profiles pp ON pp.user_id = th.user_id
+       WHERE th.tournament_id = $1
+       ORDER BY th.created_at ASC`,
+      [tournamentId]
+    );
+    return result.rows;
+  },
+
+  findActiveHostForUser: async (
+    tournamentId: string,
+    userId: string,
+    db: Queryable = dbPool
+  ): Promise<TournamentHost | null> => {
+    const result = await db.query<TournamentHost>(
+      `SELECT *
+       FROM tournament_hosts
+       WHERE tournament_id = $1
+         AND user_id = $2
+         AND status = 'active'
+       ORDER BY created_at ASC
+       LIMIT 1`,
+      [tournamentId, userId]
+    );
+    return result.rows[0] ?? null;
+  },
+
+  updateHostEventFields: async (
+    input: {
+      id: string;
+      title?: string;
+      description?: string | null;
+      registrationOpensAt?: Date | null;
+      registrationClosesAt?: Date | null;
+      startsAt?: Date | null;
+      endsAt?: Date | null;
+      settings?: JsonRecord;
+      metadata?: JsonRecord;
+    },
+    db: Queryable
+  ): Promise<Tournament> => {
+    const result = await db.query<Tournament>(
+      `UPDATE tournaments
+       SET title = COALESCE($2, title),
+           description = COALESCE($3, description),
+           registration_opens_at = COALESCE($4, registration_opens_at),
+           registration_closes_at = COALESCE($5, registration_closes_at),
+           starts_at = COALESCE($6, starts_at),
+           ends_at = COALESCE($7, ends_at),
+           settings = settings || COALESCE($8::jsonb, '{}'::jsonb),
+           metadata = metadata || COALESCE($9::jsonb, '{}'::jsonb),
+           updated_at = NOW()
+       WHERE id = $1
+       RETURNING *`,
+      [
+        input.id,
+        input.title ?? null,
+        input.description ?? null,
+        input.registrationOpensAt ?? null,
+        input.registrationClosesAt ?? null,
+        input.startsAt ?? null,
+        input.endsAt ?? null,
+        input.settings ? JSON.stringify(input.settings) : null,
+        input.metadata ? JSON.stringify(input.metadata) : null
+      ]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament event update failed.");
+    return row;
+  },
+
+  findEntryForUser: async (
+    tournamentId: string,
+    userId: string,
+    db: Queryable = dbPool
+  ): Promise<TournamentEntry | null> => {
+    const result = await db.query<TournamentEntry>(
+      `SELECT te.*
+       FROM tournament_entries te
+       INNER JOIN tournament_entry_members tem ON tem.entry_id = te.id
+       WHERE te.tournament_id = $1
+         AND tem.user_id = $2
+         AND te.status NOT IN ('withdrawn', 'disqualified', 'refunded')
+         AND tem.status = 'active'
+       LIMIT 1`,
+      [tournamentId, userId]
+    );
+
+    return result.rows[0] ?? null;
+  },
+
+  findEntryForCaptainForUpdate: async (
+    tournamentId: string,
+    userId: string,
+    db: Queryable
+  ): Promise<TournamentEntry | null> => {
+    const result = await db.query<TournamentEntry>(
+      `SELECT *
+       FROM tournament_entries
+       WHERE tournament_id = $1
+         AND captain_user_id = $2
+         AND status NOT IN ('withdrawn', 'disqualified', 'refunded')
+       LIMIT 1
+       FOR UPDATE`,
+      [tournamentId, userId]
+    );
+
+    return result.rows[0] ?? null;
+  },
+
+  countActiveEntries: async (tournamentId: string, db: Queryable = dbPool): Promise<number> => {
+    const result = await db.query<{ count: string }>(
+      `SELECT COUNT(*) AS count
+       FROM tournament_entries
+       WHERE tournament_id = $1
+         AND status IN ('registered', 'waitlisted', 'checked_in', 'seeded', 'active')`,
+      [tournamentId]
+    );
+
+    return Number.parseInt(result.rows[0]?.count ?? "0", 10);
+  },
+
+  createEntry: async (
+    input: {
+      tournamentId: string;
+      captainUserId: string;
+      communityClanId?: string;
+      displayName: string;
+      teamName?: string;
+      status: TournamentEntry["status"];
+      fundingStatus: TournamentEntry["funding_status"];
+      metadata?: JsonRecord;
+    },
+    db: Queryable = dbPool
+  ): Promise<TournamentEntry> => {
+    const result = await db.query<TournamentEntry>(
+      `INSERT INTO tournament_entries (
+         tournament_id,
+         captain_user_id,
+         community_clan_id,
+         display_name,
+         team_name,
+         status,
+         funding_status,
+         metadata
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
+       RETURNING *`,
+      [
+        input.tournamentId,
+        input.captainUserId,
+        input.communityClanId ?? null,
+        input.displayName,
+        input.teamName ?? null,
+        input.status,
+        input.fundingStatus,
+        JSON.stringify(input.metadata ?? {})
+      ]
+    );
+
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament entry creation failed.");
+    return row;
+  },
+
+  createEntryMember: async (
+    input: {
+      entryId: string;
+      tournamentId: string;
+      userId: string;
+      gameAccountId?: string;
+      memberRole: TournamentEntryMember["member_role"];
+      status?: TournamentEntryMember["status"];
+      metadata?: JsonRecord;
+    },
+    db: Queryable = dbPool
+  ): Promise<TournamentEntryMember> => {
+    const result = await db.query<TournamentEntryMember>(
+      `INSERT INTO tournament_entry_members (
+         entry_id,
+         tournament_id,
+         user_id,
+         game_account_id,
+         member_role,
+         status,
+         metadata
+       )
+       VALUES ($1, $2, $3, $4, $5, COALESCE($6, 'active'::tournament_member_status), $7::jsonb)
+       RETURNING *`,
+      [
+        input.entryId,
+        input.tournamentId,
+        input.userId,
+        input.gameAccountId ?? null,
+        input.memberRole,
+        input.status ?? null,
+        JSON.stringify(input.metadata ?? {})
+      ]
+    );
+
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament entry member creation failed.");
+    return row;
+  },
+
+  createPrizeContribution: async (
+    input: {
+      tournamentId: string;
+      source: TournamentPrizeSource;
+      contributorUserId?: string;
+      tournamentEntryId?: string;
+      currency: string;
+      amountMinor: number;
+      externalReference?: string;
+      proofUrl?: string;
+      notes?: string;
+      metadata?: JsonRecord;
+    },
+    db: Queryable = dbPool
+  ): Promise<TournamentPrizeContribution> => {
+    const result = await db.query<TournamentPrizeContribution>(
+      `INSERT INTO tournament_prize_contributions (
+         tournament_id,
+         source,
+         status,
+         contributor_user_id,
+         tournament_entry_id,
+         currency,
+         amount_minor,
+         external_reference,
+         proof_url,
+         notes,
+         metadata
+       )
+       VALUES ($1, $2, 'submitted', $3, $4, $5, $6, $7, $8, $9, $10::jsonb)
+       RETURNING *`,
+      [
+        input.tournamentId,
+        input.source,
+        input.contributorUserId ?? null,
+        input.tournamentEntryId ?? null,
+        input.currency,
+        input.amountMinor,
+        input.externalReference ?? null,
+        input.proofUrl ?? null,
+        input.notes ?? null,
+        JSON.stringify(input.metadata ?? {})
+      ]
+    );
+
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament prize contribution creation failed.");
+    return row;
+  },
+
+  findActiveEntryContributionForUpdate: async (
+    input: { tournamentId: string; entryId: string },
+    db: Queryable
+  ): Promise<TournamentPrizeContribution | null> => {
+    const result = await db.query<TournamentPrizeContribution>(
+      `SELECT *
+       FROM tournament_prize_contributions
+       WHERE tournament_id = $1
+         AND tournament_entry_id = $2
+         AND source = 'participant_entries'
+         AND status IN ('submitted', 'approved')
+       ORDER BY created_at DESC
+       LIMIT 1
+       FOR UPDATE`,
+      [input.tournamentId, input.entryId]
+    );
+    return result.rows[0] ?? null;
+  },
+
+  listPrizeContributions: async (
+    status?: TournamentContributionStatus,
+    db: Queryable = dbPool
+  ): Promise<Array<TournamentPrizeContribution & { tournament_title: string; entry_display_name: string | null }>> => {
+    const result = await db.query<TournamentPrizeContribution & { tournament_title: string; entry_display_name: string | null }>(
+      `SELECT tpc.*, t.title AS tournament_title, te.display_name AS entry_display_name
+       FROM tournament_prize_contributions tpc
+       INNER JOIN tournaments t ON t.id = tpc.tournament_id
+       LEFT JOIN tournament_entries te ON te.id = tpc.tournament_entry_id
+       WHERE ($1::tournament_contribution_status IS NULL OR tpc.status = $1)
+       ORDER BY tpc.created_at DESC
+       LIMIT 100`,
+      [status ?? null]
+    );
+    return result.rows;
+  },
+
+  findPrizeContributionForUpdate: async (
+    id: string,
+    db: Queryable
+  ): Promise<TournamentPrizeContribution | null> => {
+    const result = await db.query<TournamentPrizeContribution>(
+      "SELECT * FROM tournament_prize_contributions WHERE id = $1 FOR UPDATE",
+      [id]
+    );
+    return result.rows[0] ?? null;
+  },
+
+  updatePrizeContributionStatus: async (
+    input: {
+      id: string;
+      status: TournamentContributionStatus;
+      reviewedByUserId: string;
+      notes?: string;
+    },
+    db: Queryable
+  ): Promise<TournamentPrizeContribution> => {
+    const result = await db.query<TournamentPrizeContribution>(
+      `UPDATE tournament_prize_contributions
+       SET status = $2,
+           reviewed_by_user_id = $3,
+           reviewed_at = NOW(),
+           notes = COALESCE($4, notes),
+           updated_at = NOW()
+       WHERE id = $1
+       RETURNING *`,
+      [input.id, input.status, input.reviewedByUserId, input.notes ?? null]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament prize contribution update failed.");
+    return row;
+  },
+
+  listApprovedPrizeContributionsForUpdate: async (
+    tournamentId: string,
+    db: Queryable
+  ): Promise<TournamentPrizeContribution[]> => {
+    const result = await db.query<TournamentPrizeContribution>(
+      `SELECT *
+       FROM tournament_prize_contributions
+       WHERE tournament_id = $1
+         AND status = 'approved'
+       ORDER BY created_at ASC
+       FOR UPDATE`,
+      [tournamentId]
+    );
+    return result.rows;
+  },
+
+  listPrizeAllocationsForUpdate: async (
+    tournamentId: string,
+    db: Queryable
+  ) => {
+    const result = await db.query<
+      {
+        id: string;
+        tournament_id: string;
+        entry_id: string | null;
+        rank: number | null;
+        currency: string;
+        amount_minor: number;
+        status: TournamentPrizeStatus;
+        reserved_by_user_id: string | null;
+        reserved_at: string | null;
+        paid_by_user_id: string | null;
+        paid_at: string | null;
+        external_reference: string | null;
+        notes: string | null;
+        metadata: JsonRecord;
+        created_at: string;
+        updated_at: string;
+        entry_captain_user_id: string | null;
+      }
+    >(
+      `SELECT tpa.*, te.captain_user_id AS entry_captain_user_id
+       FROM tournament_prize_allocations tpa
+       LEFT JOIN tournament_entries te ON te.id = tpa.entry_id
+       WHERE tpa.tournament_id = $1
+       ORDER BY tpa.rank NULLS LAST, tpa.amount_minor DESC
+       FOR UPDATE OF tpa`,
+      [tournamentId]
+    );
+    return result.rows;
+  },
+
+  createPrizeAllocation: async (
+    input: {
+      tournamentId: string;
+      entryId?: string | null;
+      rank: number;
+      currency: string;
+      amountMinor: number;
+      status?: TournamentPrizeStatus;
+      reservedByUserId?: string;
+      notes?: string;
+      metadata?: JsonRecord;
+    },
+    db: Queryable
+  ) => {
+    const result = await db.query(
+      `INSERT INTO tournament_prize_allocations (
+         tournament_id, entry_id, rank, currency, amount_minor, status, reserved_by_user_id, reserved_at, notes, metadata
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, CASE WHEN $7 IS NULL THEN NULL ELSE NOW() END, $8, $9::jsonb)
+       RETURNING *`,
+      [
+        input.tournamentId,
+        input.entryId ?? null,
+        input.rank,
+        input.currency,
+        input.amountMinor,
+        input.status ?? "planned",
+        input.reservedByUserId ?? null,
+        input.notes ?? null,
+        JSON.stringify(input.metadata ?? {})
+      ]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament prize allocation creation failed.");
+    return row;
+  },
+
+  updatePrizeAllocationStatus: async (
+    input: {
+      id: string;
+      status: TournamentPrizeStatus;
+      actorUserId: string;
+      externalReference?: string;
+      notes?: string;
+      metadata?: JsonRecord;
+    },
+    db: Queryable
+  ) => {
+    const result = await db.query(
+      `UPDATE tournament_prize_allocations
+       SET status = $2,
+           reserved_by_user_id = CASE WHEN $2 IN ('reserved', 'queued') THEN COALESCE(reserved_by_user_id, $3) ELSE reserved_by_user_id END,
+           reserved_at = CASE WHEN $2 IN ('reserved', 'queued') THEN COALESCE(reserved_at, NOW()) ELSE reserved_at END,
+           paid_by_user_id = CASE WHEN $2 = 'paid' THEN $3 ELSE paid_by_user_id END,
+           paid_at = CASE WHEN $2 = 'paid' THEN NOW() ELSE paid_at END,
+           external_reference = COALESCE($4, external_reference),
+           notes = COALESCE($5, notes),
+           metadata = metadata || $6::jsonb,
+           updated_at = NOW()
+       WHERE id = $1
+       RETURNING *`,
+      [input.id, input.status, input.actorUserId, input.externalReference ?? null, input.notes ?? null, JSON.stringify(input.metadata ?? {})]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament prize allocation status update failed.");
+    return row;
+  },
+
+  updateEntryFundingStatus: async (
+    entryId: string,
+    fundingStatus: TournamentEntry["funding_status"],
+    db: Queryable
+  ): Promise<TournamentEntry> => {
+    const result = await db.query<TournamentEntry>(
+      `UPDATE tournament_entries
+       SET funding_status = $2,
+           updated_at = NOW()
+       WHERE id = $1
+       RETURNING *`,
+      [entryId, fundingStatus]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament entry funding update failed.");
+    return row;
+  },
+
+  updateEntryStatus: async (
+    input: {
+      entryId: string;
+      status: TournamentEntry["status"];
+      metadata?: JsonRecord;
+    },
+    db: Queryable
+  ): Promise<TournamentEntry> => {
+    const result = await db.query<TournamentEntry>(
+      `UPDATE tournament_entries
+       SET status = $2,
+           metadata = metadata || $3::jsonb,
+           updated_at = NOW()
+       WHERE id = $1
+       RETURNING *`,
+      [input.entryId, input.status, JSON.stringify(input.metadata ?? {})]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament entry status update failed.");
+    return row;
+  },
+
+  listSeedEligibleEntriesForUpdate: async (
+    tournamentId: string,
+    db: Queryable
+  ): Promise<Array<TournamentEntry & { reputation_score: number; captain_username: string | null }>> => {
+    const result = await db.query<TournamentEntry & { reputation_score: number; captain_username: string | null }>(
+      `SELECT
+         te.*,
+         COALESCE(pp.reputation_score, 1000)::int AS reputation_score,
+         pp.username AS captain_username
+       FROM tournament_entries te
+       LEFT JOIN player_profiles pp ON pp.user_id = te.captain_user_id
+       WHERE te.tournament_id = $1
+         AND te.status IN ('checked_in', 'seeded')
+       ORDER BY te.created_at ASC
+       FOR UPDATE OF te`,
+      [tournamentId]
+    );
+    return result.rows;
+  },
+
+  listSeededEntriesForUpdate: async (
+    tournamentId: string,
+    db: Queryable
+  ): Promise<Array<TournamentEntry & { seed: number }>> => {
+    const result = await db.query<TournamentEntry & { seed: number }>(
+      `SELECT *
+       FROM tournament_entries
+       WHERE tournament_id = $1
+         AND status = 'seeded'
+         AND seed IS NOT NULL
+       ORDER BY seed ASC
+       FOR UPDATE`,
+      [tournamentId]
+    );
+    return result.rows;
+  },
+
+  countStages: async (tournamentId: string, db: Queryable = dbPool): Promise<number> => {
+    const result = await db.query<{ count: string }>(
+      "SELECT COUNT(*) AS count FROM tournament_stages WHERE tournament_id = $1",
+      [tournamentId]
+    );
+    return Number.parseInt(result.rows[0]?.count ?? "0", 10);
+  },
+
+  deleteGeneratedStructure: async (tournamentId: string, db: Queryable): Promise<void> => {
+    await db.query("DELETE FROM tournament_standings WHERE tournament_id = $1", [tournamentId]);
+    await db.query("DELETE FROM tournament_stages WHERE tournament_id = $1", [tournamentId]);
+  },
+
+  createStage: async (
+    input: {
+      tournamentId: string;
+      stageOrder: number;
+      stageType: TournamentStageType;
+      status?: TournamentStage["status"];
+      name: string;
+      settings?: JsonRecord;
+      startsAt?: Date;
+    },
+    db: Queryable
+  ): Promise<TournamentStage> => {
+    const result = await db.query<TournamentStage>(
+      `INSERT INTO tournament_stages (
+         tournament_id,
+         stage_order,
+         stage_type,
+         status,
+         name,
+         settings,
+         starts_at
+       )
+       VALUES ($1, $2, $3, COALESCE($4, 'ready'::tournament_stage_status), $5, $6::jsonb, $7)
+       RETURNING *`,
+      [
+        input.tournamentId,
+        input.stageOrder,
+        input.stageType,
+        input.status ?? null,
+        input.name,
+        JSON.stringify(input.settings ?? {}),
+        input.startsAt ?? null
+      ]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament stage creation failed.");
+    return row;
+  },
+
+  findStageForUpdate: async (
+    stageId: string,
+    db: Queryable
+  ): Promise<TournamentStage | null> => {
+    const result = await db.query<TournamentStage>("SELECT * FROM tournament_stages WHERE id = $1 FOR UPDATE", [stageId]);
+    return result.rows[0] ?? null;
+  },
+
+  listStagesForTournamentForUpdate: async (
+    tournamentId: string,
+    db: Queryable
+  ): Promise<TournamentStage[]> => {
+    const result = await db.query<TournamentStage>(
+      `SELECT *
+       FROM tournament_stages
+       WHERE tournament_id = $1
+       ORDER BY stage_order ASC
+       FOR UPDATE`,
+      [tournamentId]
+    );
+    return result.rows;
+  },
+
+  createRound: async (
+    input: {
+      tournamentId: string;
+      stageId: string;
+      roundNumber: number;
+      status?: TournamentRound["status"];
+      name: string;
+      bracketSide?: string;
+      groupKey?: string;
+      startsAt?: Date;
+      metadata?: JsonRecord;
+    },
+    db: Queryable
+  ): Promise<TournamentRound> => {
+    const result = await db.query<TournamentRound>(
+      `INSERT INTO tournament_rounds (
+         tournament_id,
+         stage_id,
+         round_number,
+         status,
+         name,
+         bracket_side,
+         group_key,
+         starts_at,
+         metadata
+       )
+       VALUES ($1, $2, $3, COALESCE($4, 'ready'::tournament_round_status), $5, $6, $7, $8, $9::jsonb)
+       RETURNING *`,
+      [
+        input.tournamentId,
+        input.stageId,
+        input.roundNumber,
+        input.status ?? null,
+        input.name,
+        input.bracketSide ?? null,
+        input.groupKey ?? null,
+        input.startsAt ?? null,
+        JSON.stringify(input.metadata ?? {})
+      ]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament round creation failed.");
+    return row;
+  },
+
+  createMatch: async (
+    input: {
+      tournamentId: string;
+      stageId: string;
+      roundId: string;
+      matchNumber: number;
+      status?: TournamentMatch["status"];
+      bracketPath?: string;
+      scheduledAt?: Date;
+      resultSummary?: string;
+      metadata?: JsonRecord;
+    },
+    db: Queryable
+  ): Promise<TournamentMatch> => {
+    const result = await db.query<TournamentMatch>(
+      `INSERT INTO tournament_matches (
+         tournament_id,
+         stage_id,
+         round_id,
+         status,
+         match_number,
+         bracket_path,
+         scheduled_at,
+         result_summary,
+         metadata
+       )
+       VALUES ($1, $2, $3, COALESCE($4, 'scheduled'::tournament_match_status), $5, $6, $7, $8, $9::jsonb)
+       RETURNING *`,
+      [
+        input.tournamentId,
+        input.stageId,
+        input.roundId,
+        input.status ?? null,
+        input.matchNumber,
+        input.bracketPath ?? null,
+        input.scheduledAt ?? null,
+        input.resultSummary ?? null,
+        JSON.stringify(input.metadata ?? {})
+      ]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament match creation failed.");
+    return row;
+  },
+
+  createMatchSide: async (
+    input: {
+      tournamentId: string;
+      matchId: string;
+      entryId?: string;
+      sideIndex: number;
+      seed?: number;
+      result?: TournamentMatchSide["result"];
+      isWinner?: boolean;
+      metadata?: JsonRecord;
+    },
+    db: Queryable
+  ): Promise<TournamentMatchSide> => {
+    const result = await db.query<TournamentMatchSide>(
+      `INSERT INTO tournament_match_sides (
+         tournament_match_id,
+         tournament_id,
+         entry_id,
+         side_index,
+         seed,
+         result,
+         is_winner,
+         metadata
+       )
+       VALUES ($1, $2, $3, $4, $5, COALESCE($6, 'pending'::tournament_side_result), COALESCE($7, FALSE), $8::jsonb)
+       RETURNING *`,
+      [
+        input.matchId,
+        input.tournamentId,
+        input.entryId ?? null,
+        input.sideIndex,
+        input.seed ?? null,
+        input.result ?? null,
+        input.isWinner ?? null,
+        JSON.stringify(input.metadata ?? {})
+      ]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament match side creation failed.");
+    return row;
+  },
+
+  createStanding: async (
+    input: {
+      tournamentId: string;
+      stageId?: string;
+      entryId: string;
+      rank?: number;
+      metadata?: JsonRecord;
+    },
+    db: Queryable
+  ): Promise<TournamentStanding> => {
+    const result = await db.query<TournamentStanding>(
+      `INSERT INTO tournament_standings (
+         tournament_id,
+         stage_id,
+         entry_id,
+         rank,
+         metadata
+       )
+       VALUES ($1, $2, $3, $4, $5::jsonb)
+       ON CONFLICT (tournament_id, stage_id, entry_id)
+       DO UPDATE SET rank = EXCLUDED.rank, metadata = EXCLUDED.metadata, updated_at = NOW()
+       RETURNING *`,
+      [input.tournamentId, input.stageId ?? null, input.entryId, input.rank ?? null, JSON.stringify(input.metadata ?? {})]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament standing creation failed.");
+    return row;
+  },
+
+  listMatchRoomLinkCandidatesForUpdate: async (
+    input: {
+      tournamentId: string;
+      roundId?: string;
+      matchId?: string;
+    },
+    db: Queryable
+  ): Promise<TournamentMatchLinkCandidate[]> => {
+    const result = await db.query<TournamentMatchLinkCandidate>(
+      `SELECT
+         tm.*,
+         ts.name AS stage_name,
+         tr.name AS round_name,
+         tr.round_number,
+         mr.room_code AS linked_room_code
+       FROM tournament_matches tm
+       INNER JOIN tournament_stages ts ON ts.id = tm.stage_id
+       INNER JOIN tournament_rounds tr ON tr.id = tm.round_id
+       LEFT JOIN match_rooms mr ON mr.id = tm.match_room_id
+       WHERE tm.tournament_id = $1
+         AND (
+           (
+             $3::uuid IS NOT NULL
+             AND tm.id = $3
+           )
+           OR (
+             $3::uuid IS NULL
+             AND tm.match_room_id IS NULL
+             AND tm.status = 'scheduled'
+             AND ($2::uuid IS NULL OR tm.round_id = $2)
+           )
+         )
+       ORDER BY ts.stage_order ASC, tr.round_number ASC, tm.match_number ASC
+       FOR UPDATE OF tm`,
+      [input.tournamentId, input.roundId ?? null, input.matchId ?? null]
+    );
+    return result.rows;
+  },
+
+  listMatchSidesWithEntries: async (
+    matchId: string,
+    db: Queryable
+  ): Promise<TournamentMatchSideWithEntry[]> => {
+    const result = await db.query<TournamentMatchSideWithEntry>(
+      `SELECT
+         tms.*,
+         te.display_name AS entry_display_name,
+         te.team_name AS entry_team_name,
+         te.captain_user_id
+       FROM tournament_match_sides tms
+       LEFT JOIN tournament_entries te ON te.id = tms.entry_id
+       WHERE tms.tournament_match_id = $1
+       ORDER BY tms.side_index ASC`,
+      [matchId]
+    );
+    return result.rows;
+  },
+
+  listRoundsForStageForUpdate: async (
+    stageId: string,
+    db: Queryable
+  ): Promise<TournamentRound[]> => {
+    const result = await db.query<TournamentRound>(
+      `SELECT *
+       FROM tournament_rounds
+       WHERE stage_id = $1
+       ORDER BY round_number ASC
+       FOR UPDATE`,
+      [stageId]
+    );
+    return result.rows;
+  },
+
+  listMatchesForRoundForUpdate: async (
+    roundId: string,
+    db: Queryable
+  ): Promise<TournamentMatch[]> => {
+    const result = await db.query<TournamentMatch>(
+      `SELECT *
+       FROM tournament_matches
+       WHERE round_id = $1
+       ORDER BY match_number ASC
+       FOR UPDATE`,
+      [roundId]
+    );
+    return result.rows;
+  },
+
+  updateRoundStatus: async (
+    input: {
+      id: string;
+      status: TournamentRound["status"];
+      completedAt?: Date;
+      metadata?: JsonRecord;
+    },
+    db: Queryable
+  ): Promise<TournamentRound> => {
+    const result = await db.query<TournamentRound>(
+      `UPDATE tournament_rounds
+       SET status = $2,
+           completed_at = COALESCE($3, completed_at),
+           metadata = metadata || $4::jsonb,
+           updated_at = NOW()
+       WHERE id = $1
+       RETURNING *`,
+      [input.id, input.status, input.completedAt ?? null, JSON.stringify(input.metadata ?? {})]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament round status update failed.");
+    return row;
+  },
+
+  updateStageStatus: async (
+    input: {
+      id: string;
+      status: TournamentStage["status"];
+      completedAt?: Date;
+      settings?: JsonRecord;
+    },
+    db: Queryable
+  ): Promise<TournamentStage> => {
+    const result = await db.query<TournamentStage>(
+      `UPDATE tournament_stages
+       SET status = $2,
+           completed_at = COALESCE($3, completed_at),
+           settings = settings || $4::jsonb,
+           updated_at = NOW()
+       WHERE id = $1
+       RETURNING *`,
+      [input.id, input.status, input.completedAt ?? null, JSON.stringify(input.settings ?? {})]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament stage status update failed.");
+    return row;
+  },
+
+  listStageMatchSidesWithEntries: async (
+    input: {
+      tournamentId: string;
+      stageId: string;
+    },
+    db: Queryable
+  ): Promise<TournamentMatchSideForStage[]> => {
+    const result = await db.query<TournamentMatchSideForStage>(
+      `SELECT
+         tms.*,
+         te.display_name AS entry_display_name,
+         te.team_name AS entry_team_name,
+         te.captain_user_id,
+         tm.status AS tournament_match_status,
+         tm.round_id,
+         tr.round_number,
+         tm.bracket_path
+       FROM tournament_match_sides tms
+       INNER JOIN tournament_matches tm ON tm.id = tms.tournament_match_id
+       INNER JOIN tournament_rounds tr ON tr.id = tm.round_id
+       LEFT JOIN tournament_entries te ON te.id = tms.entry_id
+       WHERE tms.tournament_id = $1
+         AND tm.stage_id = $2
+       ORDER BY tr.round_number ASC, tm.match_number ASC, tms.side_index ASC`,
+      [input.tournamentId, input.stageId]
+    );
+    return result.rows;
+  },
+
+  findMatchByRoomForUpdate: async (
+    matchRoomId: string,
+    db: Queryable
+  ): Promise<TournamentMatch | null> => {
+    const result = await db.query<TournamentMatch>(
+      "SELECT * FROM tournament_matches WHERE match_room_id = $1 FOR UPDATE",
+      [matchRoomId]
+    );
+    return result.rows[0] ?? null;
+  },
+
+  findMatchByIdForUpdate: async (
+    matchId: string,
+    db: Queryable
+  ): Promise<TournamentMatch | null> => {
+    const result = await db.query<TournamentMatch>("SELECT * FROM tournament_matches WHERE id = $1 FOR UPDATE", [matchId]);
+    return result.rows[0] ?? null;
+  },
+
+  findMatchByBracketPathForUpdate: async (
+    input: {
+      tournamentId: string;
+      bracketPath: string;
+    },
+    db: Queryable
+  ): Promise<TournamentMatch | null> => {
+    const result = await db.query<TournamentMatch>(
+      `SELECT *
+       FROM tournament_matches
+       WHERE tournament_id = $1
+         AND bracket_path = $2
+       FOR UPDATE`,
+      [input.tournamentId, input.bracketPath]
+    );
+    return result.rows[0] ?? null;
+  },
+
+  updateMatchStatus: async (
+    input: {
+      id: string;
+      status: TournamentMatch["status"];
+      resultSummary?: string;
+      completedAt?: Date;
+      metadata?: JsonRecord;
+    },
+    db: Queryable
+  ): Promise<TournamentMatch> => {
+    const result = await db.query<TournamentMatch>(
+      `UPDATE tournament_matches
+       SET status = $2,
+           result_summary = COALESCE($3, result_summary),
+           completed_at = COALESCE($4, completed_at),
+           metadata = metadata || $5::jsonb,
+           updated_at = NOW()
+       WHERE id = $1
+       RETURNING *`,
+      [
+        input.id,
+        input.status,
+        input.resultSummary ?? null,
+        input.completedAt ?? null,
+        JSON.stringify(input.metadata ?? {})
+      ]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament match status update failed.");
+    return row;
+  },
+
+  updateMatchSideResult: async (
+    input: {
+      id: string;
+      result: TournamentMatchSide["result"];
+      isWinner: boolean;
+      score?: number;
+      metadata?: JsonRecord;
+    },
+    db: Queryable
+  ): Promise<TournamentMatchSide> => {
+    const result = await db.query<TournamentMatchSide>(
+      `UPDATE tournament_match_sides
+       SET result = $2,
+           is_winner = $3,
+           score = COALESCE($4, score),
+           metadata = metadata || $5::jsonb,
+           updated_at = NOW()
+       WHERE id = $1
+       RETURNING *`,
+      [input.id, input.result, input.isWinner, input.score ?? null, JSON.stringify(input.metadata ?? {})]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament match side update failed.");
+    return row;
+  },
+
+  createMatchResultReview: async (
+    input: {
+      tournamentId: string;
+      tournamentMatchId: string;
+      matchRoomId?: string | null;
+      resultClaimId?: string | null;
+      decision: TournamentResultReviewDecision;
+      winningEntryId?: string | null;
+      penalizedEntryId?: string | null;
+      actorUserId: string;
+      scoreSummary?: string | null;
+      note?: string | null;
+      metadata?: JsonRecord;
+    },
+    db: Queryable
+  ): Promise<TournamentMatchResultReview> => {
+    const result = await db.query<TournamentMatchResultReview>(
+      `INSERT INTO tournament_match_result_reviews (
+         tournament_id,
+         tournament_match_id,
+         match_room_id,
+         result_claim_id,
+         decision,
+         winning_entry_id,
+         penalized_entry_id,
+         actor_user_id,
+         score_summary,
+         note,
+         metadata
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb)
+       RETURNING *`,
+      [
+        input.tournamentId,
+        input.tournamentMatchId,
+        input.matchRoomId ?? null,
+        input.resultClaimId ?? null,
+        input.decision,
+        input.winningEntryId ?? null,
+        input.penalizedEntryId ?? null,
+        input.actorUserId,
+        input.scoreSummary ?? null,
+        input.note ?? null,
+        JSON.stringify(input.metadata ?? {})
+      ]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament match result review creation failed.");
+    return row;
+  },
+
+  findTournamentSettlementForUpdate: async (tournamentId: string, db: Queryable): Promise<TournamentSettlement | null> => {
+    const result = await db.query<TournamentSettlement>(
+      "SELECT * FROM tournament_settlements WHERE tournament_id = $1 FOR UPDATE",
+      [tournamentId]
+    );
+    return result.rows[0] ?? null;
+  },
+
+  createTournamentSettlement: async (
+    input: {
+      tournamentId: string;
+      currency: string;
+      grossPoolMinor: number;
+      commissionBps: number;
+      commissionMinor: number;
+      payoutPoolMinor: number;
+      reservedByUserId: string;
+      notes?: string;
+      metadata?: JsonRecord;
+    },
+    db: Queryable
+  ): Promise<TournamentSettlement> => {
+    const result = await db.query<TournamentSettlement>(
+      `INSERT INTO tournament_settlements (
+         tournament_id, currency, gross_pool_minor, commission_bps, commission_minor, payout_pool_minor,
+         reserved_by_user_id, notes, metadata
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
+       RETURNING *`,
+      [
+        input.tournamentId,
+        input.currency,
+        input.grossPoolMinor,
+        input.commissionBps,
+        input.commissionMinor,
+        input.payoutPoolMinor,
+        input.reservedByUserId,
+        input.notes ?? null,
+        JSON.stringify(input.metadata ?? {})
+      ]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament settlement creation failed.");
+    return row;
+  },
+
+  createTournamentPayout: async (
+    input: {
+      settlementId: string;
+      tournamentId: string;
+      prizeAllocationId?: string | null;
+      entryId?: string | null;
+      userId: string;
+      currency: string;
+      amountMinor: number;
+      queuedByUserId: string;
+      metadata?: JsonRecord;
+    },
+    db: Queryable
+  ): Promise<TournamentPayout> => {
+    const result = await db.query<TournamentPayout>(
+      `INSERT INTO tournament_payouts (
+         settlement_id, tournament_id, prize_allocation_id, entry_id, user_id, currency, amount_minor, queued_by_user_id, metadata
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
+       RETURNING *`,
+      [
+        input.settlementId,
+        input.tournamentId,
+        input.prizeAllocationId ?? null,
+        input.entryId ?? null,
+        input.userId,
+        input.currency,
+        input.amountMinor,
+        input.queuedByUserId,
+        JSON.stringify(input.metadata ?? {})
+      ]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament payout creation failed.");
+    return row;
+  },
+
+  createTournamentRefund: async (
+    input: {
+      tournamentId: string;
+      contributionId?: string | null;
+      entryId?: string | null;
+      userId: string;
+      currency: string;
+      amountMinor: number;
+      reason: string;
+      queuedByUserId: string;
+      metadata?: JsonRecord;
+    },
+    db: Queryable
+  ): Promise<TournamentRefund> => {
+    const result = await db.query<TournamentRefund>(
+      `INSERT INTO tournament_refunds (
+         tournament_id, contribution_id, entry_id, user_id, currency, amount_minor, reason, queued_by_user_id, metadata
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
+       RETURNING *`,
+      [
+        input.tournamentId,
+        input.contributionId ?? null,
+        input.entryId ?? null,
+        input.userId,
+        input.currency,
+        input.amountMinor,
+        input.reason,
+        input.queuedByUserId,
+        JSON.stringify(input.metadata ?? {})
+      ]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament refund creation failed.");
+    return row;
+  },
+
+  assignEntryToMatchSide: async (
+    input: {
+      matchId: string;
+      sideIndex: number;
+      entryId: string;
+      seed?: number;
+      metadata?: JsonRecord;
+    },
+    db: Queryable
+  ): Promise<TournamentMatchSide> => {
+    const result = await db.query<TournamentMatchSide>(
+      `UPDATE tournament_match_sides
+       SET entry_id = $3,
+           seed = $4,
+           result = 'pending',
+           is_winner = FALSE,
+           metadata = metadata || $5::jsonb,
+           updated_at = NOW()
+       WHERE tournament_match_id = $1
+         AND side_index = $2
+       RETURNING *`,
+      [
+        input.matchId,
+        input.sideIndex,
+        input.entryId,
+        input.seed ?? null,
+        JSON.stringify(input.metadata ?? {})
+      ]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament match side assignment failed.");
+    return row;
+  },
+
+  updateStandingRecord: async (
+    input: {
+      tournamentId: string;
+      stageId: string;
+      entryId: string;
+      winsDelta?: number;
+      lossesDelta?: number;
+      drawsDelta?: number;
+      pointsDelta?: number;
+      tiebreakers?: JsonRecord;
+      metadata?: JsonRecord;
+    },
+    db: Queryable
+  ): Promise<TournamentStanding> => {
+    const result = await db.query<TournamentStanding>(
+      `INSERT INTO tournament_standings (
+         tournament_id,
+         stage_id,
+         entry_id,
+         wins,
+         losses,
+         draws,
+         points,
+         tiebreakers,
+         metadata
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb)
+       ON CONFLICT (tournament_id, stage_id, entry_id)
+       DO UPDATE SET
+         wins = tournament_standings.wins + EXCLUDED.wins,
+         losses = tournament_standings.losses + EXCLUDED.losses,
+         draws = tournament_standings.draws + EXCLUDED.draws,
+         points = tournament_standings.points + EXCLUDED.points,
+         tiebreakers = tournament_standings.tiebreakers || EXCLUDED.tiebreakers,
+         metadata = tournament_standings.metadata || EXCLUDED.metadata,
+         updated_at = NOW()
+       RETURNING *`,
+      [
+        input.tournamentId,
+        input.stageId,
+        input.entryId,
+        input.winsDelta ?? 0,
+        input.lossesDelta ?? 0,
+        input.drawsDelta ?? 0,
+        input.pointsDelta ?? 0,
+        JSON.stringify(input.tiebreakers ?? {}),
+        JSON.stringify(input.metadata ?? {})
+      ]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament standing update failed.");
+    return row;
+  },
+
+  listStageStandingsForUpdate: async (
+    input: {
+      tournamentId: string;
+      stageId: string;
+    },
+    db: Queryable
+  ): Promise<TournamentStanding[]> => {
+    const result = await db.query<TournamentStanding>(
+      `SELECT *
+       FROM tournament_standings
+       WHERE tournament_id = $1
+         AND stage_id = $2
+       ORDER BY points DESC, wins DESC, losses ASC, rank ASC NULLS LAST
+       FOR UPDATE`,
+      [input.tournamentId, input.stageId]
+    );
+    return result.rows;
+  },
+
+  listTournamentStandingsForUpdate: async (tournamentId: string, db: Queryable): Promise<TournamentStanding[]> => {
+    const result = await db.query<TournamentStanding>(
+      `SELECT *
+       FROM tournament_standings
+       WHERE tournament_id = $1
+       ORDER BY rank NULLS LAST, points DESC, wins DESC, losses ASC
+       FOR UPDATE`,
+      [tournamentId]
+    );
+    return result.rows;
+  },
+
+  updateStandingRankAndTiebreakers: async (
+    input: {
+      id: string;
+      rank: number;
+      tiebreakers?: JsonRecord;
+      metadata?: JsonRecord;
+    },
+    db: Queryable
+  ): Promise<TournamentStanding> => {
+    const result = await db.query<TournamentStanding>(
+      `UPDATE tournament_standings
+       SET rank = $2,
+           tiebreakers = tiebreakers || $3::jsonb,
+           metadata = metadata || $4::jsonb,
+           updated_at = NOW()
+       WHERE id = $1
+       RETURNING *`,
+      [input.id, input.rank, JSON.stringify(input.tiebreakers ?? {}), JSON.stringify(input.metadata ?? {})]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament standing rank update failed.");
+    return row;
+  },
+
+  linkMatchRoom: async (
+    input: {
+      tournamentMatchId: string;
+      matchRoomId: string;
+      status: TournamentMatch["status"];
+      metadata?: JsonRecord;
+    },
+    db: Queryable
+  ): Promise<TournamentMatch> => {
+    const result = await db.query<TournamentMatch>(
+      `UPDATE tournament_matches
+       SET match_room_id = $2,
+           status = $3,
+           metadata = metadata || $4::jsonb,
+           updated_at = NOW()
+       WHERE id = $1
+       RETURNING *`,
+      [
+        input.tournamentMatchId,
+        input.matchRoomId,
+        input.status,
+        JSON.stringify(input.metadata ?? {})
+      ]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament match room link failed.");
+    return row;
+  },
+
+  clearEntrySeeds: async (tournamentId: string, db: Queryable): Promise<void> => {
+    await db.query(
+      `UPDATE tournament_entries
+       SET seed = NULL,
+           updated_at = NOW()
+       WHERE tournament_id = $1
+         AND seed IS NOT NULL`,
+      [tournamentId]
+    );
+  },
+
+  assignEntrySeeds: async (
+    seeds: Array<{ entryId: string; seed: number }>,
+    db: Queryable
+  ): Promise<TournamentEntry[]> => {
+    const rows: TournamentEntry[] = [];
+    for (const item of seeds) {
+      const result = await db.query<TournamentEntry>(
+        `UPDATE tournament_entries
+         SET seed = $2,
+             status = 'seeded',
+             updated_at = NOW()
+         WHERE id = $1
+         RETURNING *`,
+        [item.entryId, item.seed]
+      );
+      const row = result.rows[0];
+      if (!row) throw new Error("Tournament seed assignment failed.");
+      rows.push(row);
+    }
+    return rows;
+  },
+
+  findEntryByIdForUpdate: async (
+    entryId: string,
+    db: Queryable
+  ): Promise<TournamentEntry | null> => {
+    const result = await db.query<TournamentEntry>("SELECT * FROM tournament_entries WHERE id = $1 FOR UPDATE", [entryId]);
+    return result.rows[0] ?? null;
+  },
+
+  checkInEntry: async (
+    entryId: string,
+    db: Queryable
+  ): Promise<TournamentEntry> => {
+    const result = await db.query<TournamentEntry>(
+      `UPDATE tournament_entries
+       SET status = 'checked_in',
+           checked_in_at = NOW(),
+           updated_at = NOW()
+       WHERE id = $1
+       RETURNING *`,
+      [entryId]
+    );
+
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament check-in failed.");
+    return row;
+  },
+
+  findDetailById: async (id: string, db: Queryable = dbPool): Promise<TournamentDetail | null> => {
+    const result = await db.query<TournamentDetail>(
+      `SELECT
+         t.*,
+         g.slug AS game_slug,
+         g.name AS game_name,
+         r.slug AS ruleset_slug,
+         (
+           SELECT COUNT(*)::int
+           FROM tournament_entries te
+           WHERE te.tournament_id = t.id
+             AND te.status IN ('registered', 'checked_in', 'seeded', 'active', 'eliminated')
+         ) AS registered_entry_count,
+         (
+           SELECT COUNT(*)::int
+           FROM tournament_entries te
+           WHERE te.tournament_id = t.id
+             AND te.status IN ('checked_in', 'seeded', 'active', 'eliminated')
+         ) AS checked_in_entry_count,
+         (
+           SELECT COALESCE(SUM(tpc.amount_minor), 0)::int
+           FROM tournament_prize_contributions tpc
+           WHERE tpc.tournament_id = t.id
+             AND tpc.status = 'approved'
+         )
+         AS approved_prize_contribution_minor,
+         COALESCE(
+           (
+             SELECT jsonb_agg(
+               jsonb_build_object(
+                 'id', te.id,
+                 'tournament_id', te.tournament_id,
+                 'captain_user_id', te.captain_user_id,
+                 'display_name', te.display_name,
+                 'team_name', te.team_name,
+                 'status', te.status,
+                 'funding_status', te.funding_status,
+                 'seed', te.seed,
+                 'checked_in_at', te.checked_in_at,
+                 'created_at', te.created_at,
+                 'updated_at', te.updated_at,
+                 'captain_username', pp.username,
+                 'captain_display_name', pp.display_name
+               )
+               ORDER BY te.seed NULLS LAST, te.created_at ASC
+             )
+             FROM tournament_entries te
+             LEFT JOIN player_profiles pp ON pp.user_id = te.captain_user_id
+             WHERE te.tournament_id = t.id
+           ),
+           '[]'::jsonb
+         ) AS entries,
+         COALESCE(
+           (
+             SELECT jsonb_agg(
+               jsonb_build_object(
+                 'id', tem.id,
+                 'entry_id', tem.entry_id,
+                 'tournament_id', tem.tournament_id,
+                 'user_id', tem.user_id,
+                 'game_account_id', tem.game_account_id,
+                 'member_role', tem.member_role,
+                 'status', tem.status,
+                 'joined_at', tem.joined_at,
+                 'removed_at', tem.removed_at,
+                 'username', pp.username,
+                 'display_name', pp.display_name,
+                 'game_handle', uga.handle,
+                 'game_account_status', uga.status
+               )
+               ORDER BY tem.joined_at ASC
+             )
+             FROM tournament_entry_members tem
+             LEFT JOIN player_profiles pp ON pp.user_id = tem.user_id
+             LEFT JOIN user_game_accounts uga ON uga.id = tem.game_account_id
+             WHERE tem.tournament_id = t.id
+           ),
+           '[]'::jsonb
+         ) AS entry_members,
+         COALESCE(
+           (
+             SELECT jsonb_agg(to_jsonb(ts) ORDER BY ts.stage_order ASC)
+             FROM tournament_stages ts
+             WHERE ts.tournament_id = t.id
+           ),
+           '[]'::jsonb
+         ) AS stages,
+         COALESCE(
+           (
+             SELECT jsonb_agg(to_jsonb(tr) ORDER BY tr.round_number ASC)
+             FROM tournament_rounds tr
+             WHERE tr.tournament_id = t.id
+           ),
+           '[]'::jsonb
+         ) AS rounds,
+         COALESCE(
+           (
+             SELECT jsonb_agg(to_jsonb(tm) ORDER BY tm.created_at ASC)
+             FROM tournament_matches tm
+             WHERE tm.tournament_id = t.id
+           ),
+           '[]'::jsonb
+         ) AS matches,
+         COALESCE(
+           (
+             SELECT jsonb_agg(to_jsonb(tms) ORDER BY tms.created_at ASC)
+             FROM tournament_match_sides tms
+             WHERE tms.tournament_id = t.id
+           ),
+           '[]'::jsonb
+         ) AS match_sides,
+         COALESCE(
+           (
+             SELECT jsonb_agg(to_jsonb(tmci) ORDER BY tmci.checked_in_at ASC)
+             FROM tournament_match_check_ins tmci
+             WHERE tmci.tournament_id = t.id
+           ),
+           '[]'::jsonb
+         ) AS match_check_ins,
+         COALESCE(
+           (
+             SELECT jsonb_agg(to_jsonb(tst) ORDER BY tst.rank NULLS LAST, tst.points DESC, tst.wins DESC, tst.losses ASC)
+             FROM tournament_standings tst
+             WHERE tst.tournament_id = t.id
+           ),
+           '[]'::jsonb
+         ) AS standings,
+         COALESCE(
+           (
+             SELECT jsonb_agg(to_jsonb(tpa) ORDER BY tpa.rank NULLS LAST, tpa.created_at ASC)
+             FROM tournament_prize_allocations tpa
+             WHERE tpa.tournament_id = t.id
+           ),
+           '[]'::jsonb
+         ) AS prize_allocations,
+         COALESCE(
+           (
+             SELECT jsonb_agg(to_jsonb(tpc2) ORDER BY tpc2.created_at ASC)
+             FROM tournament_prize_contributions tpc2
+             WHERE tpc2.tournament_id = t.id
+           ),
+           '[]'::jsonb
+         ) AS prize_contributions,
+         COALESCE(
+           (
+             SELECT jsonb_agg(
+               jsonb_build_object(
+                 'id', th.id,
+                 'tournament_id', th.tournament_id,
+                 'user_id', th.user_id,
+                 'role', th.role,
+                 'status', th.status,
+                 'permissions', th.permissions,
+                 'invited_by_user_id', th.invited_by_user_id,
+                 'approved_by_user_id', th.approved_by_user_id,
+                 'approved_at', th.approved_at,
+                 'notes', th.notes,
+                 'metadata', th.metadata,
+                 'created_at', th.created_at,
+                 'updated_at', th.updated_at,
+                 'username', pp.username,
+                 'display_name', pp.display_name,
+                 'email', au.email
+               )
+               ORDER BY th.created_at ASC
+             )
+             FROM tournament_hosts th
+             INNER JOIN app_users au ON au.id = th.user_id
+             LEFT JOIN player_profiles pp ON pp.user_id = th.user_id
+             WHERE th.tournament_id = t.id
+           ),
+           '[]'::jsonb
+         ) AS hosts
+       FROM tournaments t
+       INNER JOIN games g ON g.id = t.game_id
+       LEFT JOIN match_rulesets r ON r.id = t.ruleset_id
+       WHERE t.id = $1`,
+      [id]
+    );
+
+    return result.rows[0] ?? null;
+  },
+
+  updateStatus: async (id: string, toStatus: TournamentStatus, db: Queryable): Promise<Tournament> => {
+    const result = await db.query<Tournament>(
+      `UPDATE tournaments
+       SET status = $2, updated_at = NOW()
+       WHERE id = $1
+       RETURNING *`,
+      [id, toStatus]
+    );
+
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament status update failed.");
+    return row;
+  },
+
+  createStateEvent: async (
+    input: {
+      tournamentId: string;
+      fromStatus: TournamentStatus | null;
+      toStatus: TournamentStatus;
+      actorUserId?: string;
+      reason: string;
+      metadata?: JsonRecord;
+    },
+    db: Queryable = dbPool
+  ): Promise<TournamentStateEvent> => {
+    const result = await db.query<TournamentStateEvent>(
+      `INSERT INTO tournament_state_events (
+         tournament_id,
+         from_status,
+         to_status,
+         actor_user_id,
+         reason,
+         metadata
+       )
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb)
+       RETURNING *`,
+      [
+        input.tournamentId,
+        input.fromStatus,
+        input.toStatus,
+        input.actorUserId ?? null,
+        input.reason,
+        JSON.stringify(input.metadata ?? {})
+      ]
+    );
+
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament state event creation failed.");
+    return row;
+  },
+
+  listStateEvents: async (tournamentId: string, db: Queryable = dbPool): Promise<TournamentStateEvent[]> => {
+    const result = await db.query<TournamentStateEvent>(
+      "SELECT * FROM tournament_state_events WHERE tournament_id = $1 ORDER BY created_at ASC",
+      [tournamentId]
+    );
+    return result.rows;
+  }
+};

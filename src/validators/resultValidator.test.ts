@@ -1,0 +1,58 @@
+import { describe, expect, it } from "vitest";
+import { respondToResultClaimSchema, submitResultClaimSchema } from "./resultValidator.js";
+
+const evidenceFileUrl = "/api/evidence-files/evidence-v1_room123_user456_11111111-1111-4111-8111-111111111111.png";
+
+describe("resultValidator", () => {
+  it("accepts a result claim with screenshot evidence", () => {
+    const parsed = submitResultClaimSchema.parse({
+      claimed_winner_participant_id: "00000000-0000-4000-8000-000000000001",
+      score_summary: "2-1",
+      evidence: [
+        {
+          evidence_type: "screenshot",
+          uri: evidenceFileUrl,
+          title: "Final scoreboard"
+        }
+      ]
+    });
+
+    expect(parsed.score_summary).toBe("2-1");
+  });
+
+  it("rejects loose internal evidence file paths", () => {
+    expect(() =>
+      submitResultClaimSchema.parse({
+        claimed_winner_participant_id: "00000000-0000-4000-8000-000000000001",
+        score_summary: "2-1",
+        evidence: [
+          {
+            evidence_type: "screenshot",
+            uri: "/api/evidence-files/scoreboard.png",
+            title: "Final scoreboard"
+          }
+        ]
+      })
+    ).toThrow();
+  });
+
+  it("requires a URI for media evidence", () => {
+    expect(() =>
+      submitResultClaimSchema.parse({
+        claimed_winner_participant_id: "00000000-0000-4000-8000-000000000001",
+        score_summary: "2-1",
+        evidence: [{ evidence_type: "video", title: "Replay" }]
+      })
+    ).toThrow();
+  });
+
+  it("allows note-only dispute responses", () => {
+    const parsed = respondToResultClaimSchema.parse({
+      response: "dispute",
+      note: "Scoreboard does not show the full final round.",
+      evidence: [{ evidence_type: "note", title: "Issue", notes: "Missing final kill screen." }]
+    });
+
+    expect(parsed.response).toBe("dispute");
+  });
+});
