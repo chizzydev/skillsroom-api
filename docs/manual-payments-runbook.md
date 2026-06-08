@@ -2,6 +2,16 @@
 
 V1 starts with manual or semi-manual bank transfers. This is a controlled beta choice, not a low-quality implementation.
 
+## Closed Beta Collection Account
+
+Until split payments are approved and integrated, players should send manual room and tournament transfers to:
+
+- Bank: Opay
+- Account number: 8149055775
+- Account name: Damilola Emmanuel Fagbemi
+
+Operators should tell players to include the room code or tournament title in the transfer narration whenever their bank app supports it.
+
 ## Intended Flow
 
 1. Player joins match.
