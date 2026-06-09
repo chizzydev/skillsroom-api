@@ -113,6 +113,10 @@ export const manualFundingService = {
         throw new AppError("This participant's funding is already approved.", 409, "FUNDING_ALREADY_APPROVED");
       }
 
+      if (participant.funding_status === "submitted") {
+        throw new AppError("Your funding proof is already under review.", 409, "FUNDING_ALREADY_SUBMITTED");
+      }
+
       if (input.amountMinor !== room.entry_amount_minor) {
         throw new AppError("Funding amount must match the room entry amount exactly.", 409, "FUNDING_AMOUNT_MISMATCH", {
           expected_amount_minor: room.entry_amount_minor
