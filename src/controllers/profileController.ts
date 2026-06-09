@@ -38,7 +38,6 @@ export const profileController = {
       gameSlug: req.body.game_slug,
       handle: req.body.handle,
       externalUid: req.body.external_uid,
-      platform: req.body.platform,
       region: req.body.region,
       isPrimary: req.body.is_primary,
       metadata: req.body.metadata

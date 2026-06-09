@@ -1,8 +1,8 @@
 import { z } from "zod";
 
 export const createMatchRoomSchema = z.object({
-  game_slug: z.string().min(2).max(80).default("cod-mobile"),
-  ruleset_slug: z.string().min(2).max(120).default("cod-mobile-1v1-beta"),
+  game_slug: z.string().min(2).max(80).default("free-fire"),
+  ruleset_slug: z.string().min(2).max(120).default("free-fire-clash-squad-solo-beta"),
   entry_amount_minor: z.coerce.number().int().min(0).max(10_000_000),
   commission_bps: z.coerce.number().int().min(0).max(3000).default(1000),
   title: z.string().trim().min(2).max(120).optional(),

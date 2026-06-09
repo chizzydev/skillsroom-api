@@ -33,7 +33,7 @@ export const gameQueries = {
 
   listActive: async (db: Queryable = dbPool): Promise<Game[]> => {
     const result = await db.query<Game>(
-      "SELECT * FROM games WHERE status = 'active' ORDER BY name ASC"
+      "SELECT * FROM games WHERE status = 'active' ORDER BY catalog_order ASC, name ASC"
     );
     return result.rows;
   },
@@ -45,7 +45,7 @@ export const gameQueries = {
        INNER JOIN games g ON g.id = r.game_id
        WHERE r.status = 'active'
          AND g.status = 'active'
-       ORDER BY g.name ASC, r.title ASC`
+       ORDER BY g.catalog_order ASC, g.name ASC, r.title ASC`
     );
     return result.rows;
   }

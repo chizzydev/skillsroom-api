@@ -29,7 +29,6 @@ type UpsertGameAccountInput = {
   gameSlug: string;
   handle: string;
   externalUid?: string;
-  platform: string;
   region: string;
   isPrimary: boolean;
   metadata?: JsonRecord;
@@ -174,7 +173,7 @@ export const profileService = {
           handle: input.handle,
           handleNormalized,
           externalUid: input.externalUid,
-          platform: input.platform,
+          platform: game.platform,
           region: input.region,
           isPrimary: input.isPrimary,
           metadata: input.metadata

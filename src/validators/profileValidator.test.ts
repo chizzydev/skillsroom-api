@@ -20,13 +20,13 @@ describe("profileValidator", () => {
     expect(() => upsertProfileSchema.parse({ username: "bad name!" })).toThrow();
   });
 
-  it("accepts a COD Mobile account payload", () => {
+  it("accepts a starter game account payload", () => {
     const parsed = upsertGameAccountSchema.parse({
-      handle: "RexCOD#992"
+      handle: "RexFF#992"
     });
 
     expect(parsed).toMatchObject({
-      game_slug: "cod-mobile",
+      game_slug: "free-fire",
       platform: "mobile",
       is_primary: true
     });

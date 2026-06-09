@@ -20,7 +20,7 @@ export const upsertProfileSchema = z.object({
 });
 
 export const upsertGameAccountSchema = z.object({
-  game_slug: z.string().trim().min(2).max(80).default("cod-mobile"),
+  game_slug: z.string().trim().min(2).max(80).default("free-fire"),
   handle: z.string().trim().min(2).max(80),
   external_uid: z.string().trim().min(2).max(120).optional(),
   platform: z.string().trim().min(2).max(40).default("mobile"),

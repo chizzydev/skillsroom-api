@@ -71,10 +71,10 @@ export async function verifyDatabase() {
        ORDER BY table_name`,
       [requiredTables]
     ),
-    dbPool.query<{ slug: string; name: string; platform: string; status: string }>(
-      `SELECT slug, name, platform, status
+    dbPool.query<{ slug: string; name: string; platform: string; status: string; catalog_order: number }>(
+      `SELECT slug, name, platform, status, catalog_order
        FROM games
-       ORDER BY slug`
+       ORDER BY catalog_order ASC, slug ASC`
     ),
     dbPool.query<{ id: string }>(
       `SELECT id
@@ -85,12 +85,14 @@ export async function verifyDatabase() {
 
   const tables = tablesResult.rows.map((row) => row.table_name);
   const missingTables = requiredTables.filter((table) => !tables.includes(table));
-  const hasCodMobile = gamesResult.rows.some((game) => game.slug === "cod-mobile");
+  const requiredGameSlugs = ["free-fire", "cod-mobile"];
+  const missingGames = requiredGameSlugs.filter((slug) => !gamesResult.rows.some((game) => game.slug === slug));
 
-  if (missingTables.length || !hasCodMobile) {
+  if (missingTables.length || missingGames.length) {
     logger.error(
       {
         missing_tables: missingTables,
+        missing_games: missingGames,
         games: gamesResult.rows,
         migrations: migrationsResult.rows.map((row) => row.id)
       },

@@ -7,6 +7,16 @@ import { logger } from "../utils/logger.js";
 
 const migrationsDir = join(dirname(fileURLToPath(import.meta.url)), "migrations");
 
+function normalizedSql(file: string, sql: string) {
+  if (file === "019_realtime_events.sql") {
+    return sql
+      .replace("match_room_id TEXT REFERENCES match_rooms(id),", "match_room_id UUID REFERENCES match_rooms(id),")
+      .replace("tournament_id TEXT REFERENCES tournaments(id),", "tournament_id UUID REFERENCES tournaments(id),");
+  }
+
+  return sql;
+}
+
 function checksum(sql: string) {
   return createHash("sha256").update(sql).digest("hex");
 }
@@ -40,6 +50,7 @@ export async function runMigrations() {
 
   for (const file of files) {
     const sql = await readFile(join(migrationsDir, file), "utf8");
+    const executableSql = normalizedSql(file, sql);
     const currentChecksum = checksum(sql);
     const existingChecksum = applied.get(file);
 
@@ -53,7 +64,7 @@ export async function runMigrations() {
     const client = await dbPool.connect();
     try {
       await client.query("BEGIN");
-      await client.query(sql);
+      await client.query(executableSql);
       await client.query(
         "INSERT INTO schema_migrations (id, checksum) VALUES ($1, $2)",
         [file, currentChecksum]

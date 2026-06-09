@@ -6,12 +6,12 @@ describe("matchRoomValidator", () => {
     const parsed = createMatchRoomSchema.parse({
       entry_amount_minor: 200000,
       commission_bps: 1000,
-      title: "COD 1v1 quick room"
+      title: "Free Fire quick room"
     });
 
     expect(parsed).toMatchObject({
-      game_slug: "cod-mobile",
-      ruleset_slug: "cod-mobile-1v1-beta",
+      game_slug: "free-fire",
+      ruleset_slug: "free-fire-clash-squad-solo-beta",
       entry_amount_minor: 200000
     });
   });

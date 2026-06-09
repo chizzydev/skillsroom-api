@@ -31,6 +31,7 @@ export type Game = {
   slug: string;
   name: string;
   platform: string;
+  catalog_order: number;
   status: GameStatus;
   created_at: string;
   updated_at: string;
