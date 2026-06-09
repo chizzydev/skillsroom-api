@@ -10,6 +10,7 @@ import type { MatchParticipant, MatchRoom, MatchRoomStatus, PayoutStatus, Refund
 import { AppError } from "../utils/AppError.js";
 import { assertMatchTransition, listAllowedMatchTransitions } from "./matchStateMachine.js";
 import { ledgerService } from "./ledgerService.js";
+import { realtimeEventService } from "./realtimeEventService.js";
 import { securityEventService } from "./securityEventService.js";
 
 type ReserveSettlementInput = {
@@ -187,6 +188,32 @@ export const settlementService = {
         ],
         client
       );
+      await realtimeEventService.emitMatchRoomEvent(
+        room.id,
+        {
+          eventType: "match.settlement.reserved",
+          entityType: "match_settlement",
+          entityId: settlement.id,
+          actorUserId: input.actor.id,
+          payload: {
+            payout_id: payout.id,
+            payout_minor: payout.amount_minor,
+            commission_minor: commissionMinor
+          }
+        },
+        client
+      );
+      await realtimeEventService.emitForOperators(
+        {
+          eventType: "admin.queue.settlements.changed",
+          entityType: "match_payout",
+          entityId: payout.id,
+          matchRoomId: room.id,
+          actorUserId: input.actor.id,
+          payload: { status: payout.status, amount_minor: payout.amount_minor }
+        },
+        client
+      );
 
       await client.query("COMMIT");
       await securityEventService.record({
@@ -263,6 +290,31 @@ export const settlementService = {
         settlement_id: settlement.id,
         payout_id: payout.id
       }, client);
+      await realtimeEventService.emitMatchRoomEvent(
+        room.id,
+        {
+          eventType: "match.payout.completed",
+          entityType: "match_payout",
+          entityId: updatedPayout.id,
+          actorUserId: input.actor.id,
+          payload: {
+            status: updatedPayout.status,
+            amount_minor: updatedPayout.amount_minor
+          }
+        },
+        client
+      );
+      await realtimeEventService.emitForOperators(
+        {
+          eventType: "admin.queue.settlements.changed",
+          entityType: "match_payout",
+          entityId: updatedPayout.id,
+          matchRoomId: room.id,
+          actorUserId: input.actor.id,
+          payload: { status: updatedPayout.status, amount_minor: updatedPayout.amount_minor }
+        },
+        client
+      );
 
       await client.query("COMMIT");
       await securityEventService.record({
@@ -342,6 +394,33 @@ export const settlementService = {
         ],
         client
       );
+      await realtimeEventService.emitMatchRoomEvent(
+        room.id,
+        {
+          eventType: "match.refunds.reserved",
+          entityType: "match_room",
+          entityId: room.id,
+          actorUserId: input.actor.id,
+          payload: {
+            refund_count: refunds.length,
+            refund_minor_total: room.entry_amount_minor * refunds.length
+          }
+        },
+        client
+      );
+      for (const refund of refunds) {
+        await realtimeEventService.emitForOperators(
+          {
+            eventType: "admin.queue.refunds.changed",
+            entityType: "match_refund",
+            entityId: refund.id,
+            matchRoomId: room.id,
+            actorUserId: input.actor.id,
+            payload: { status: refund.status, amount_minor: refund.amount_minor }
+          },
+          client
+        );
+      }
 
       await client.query("COMMIT");
       await securityEventService.record({
@@ -414,6 +493,31 @@ export const settlementService = {
       await transitionRoomIfAllowed(room, "refunded", input.actor.id, "manual_refund_completed", {
         refund_id: refund.id
       }, client);
+      await realtimeEventService.emitMatchRoomEvent(
+        room.id,
+        {
+          eventType: "match.refund.completed",
+          entityType: "match_refund",
+          entityId: updatedRefund.id,
+          actorUserId: input.actor.id,
+          payload: {
+            status: updatedRefund.status,
+            amount_minor: updatedRefund.amount_minor
+          }
+        },
+        client
+      );
+      await realtimeEventService.emitForOperators(
+        {
+          eventType: "admin.queue.refunds.changed",
+          entityType: "match_refund",
+          entityId: updatedRefund.id,
+          matchRoomId: room.id,
+          actorUserId: input.actor.id,
+          payload: { status: updatedRefund.status, amount_minor: updatedRefund.amount_minor }
+        },
+        client
+      );
 
       await client.query("COMMIT");
       await securityEventService.record({

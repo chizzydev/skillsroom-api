@@ -1,5 +1,6 @@
 import type { Request, Response } from "express";
 import { communityService } from "../services/communityService.js";
+import { realtimeEventService } from "../services/realtimeEventService.js";
 import type { NotificationStatus, RoomInviteStatus } from "../types/domain.js";
 import { AppError } from "../utils/AppError.js";
 import { ok } from "../utils/apiResponse.js";
@@ -15,6 +16,58 @@ function requiredParam(value: unknown, name: string) {
 }
 
 export const communityController = {
+  realtimeStream: async (req: Request, res: Response) => {
+    const actor = requireUser(req);
+    const requestedCursor = typeof req.query.cursor === "string" ? req.query.cursor : null;
+    const lastEventId = typeof req.headers["last-event-id"] === "string" ? req.headers["last-event-id"] : null;
+    let cursor = requestedCursor ?? lastEventId ?? null;
+    const limit = req.query.limit ? Number(req.query.limit) : 100;
+    let closed = false;
+
+    req.on("close", () => {
+      closed = true;
+    });
+
+    req.on("aborted", () => {
+      closed = true;
+    });
+
+    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders?.();
+
+    if (!cursor) {
+      cursor = await realtimeEventService.latestVisibleId(actor);
+    }
+
+    const writeEvent = (event: string, payload: unknown, id?: string) => {
+      if (id) res.write(`id: ${id}\n`);
+      res.write(`event: ${event}\n`);
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    writeEvent("ready", { cursor, connected_at: new Date().toISOString() });
+
+    while (!closed) {
+      const events = await realtimeEventService.listVisibleSince(actor, cursor, limit);
+      if (events.length) {
+        for (const event of events) {
+          writeEvent("realtime-event", event, event.id);
+          cursor = event.id;
+        }
+      } else {
+        writeEvent("heartbeat", { cursor, at: new Date().toISOString() });
+      }
+
+      if (closed) break;
+      await new Promise((resolve) => setTimeout(resolve, events.length ? 250 : 1500));
+    }
+
+    res.end();
+  },
+
   socialProof: async (_req: Request, res: Response) => {
     res.json(ok(await communityService.socialProof()));
   },

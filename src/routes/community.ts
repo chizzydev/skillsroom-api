@@ -23,6 +23,7 @@ import {
   matchWinnerParamsSchema,
   notificationParamsSchema,
   notificationQuerySchema,
+  realtimeStreamQuerySchema,
   respondInviteSchema,
   tournamentWinnerParamsSchema,
   updateAnnouncementSchema,
@@ -33,6 +34,12 @@ import {
 
 export const communityRouter = Router();
 
+communityRouter.get(
+  "/realtime/stream",
+  requireAuth,
+  validateRequest({ query: realtimeStreamQuerySchema }),
+  asyncHandler(communityController.realtimeStream)
+);
 communityRouter.get("/feed", requireAuth, asyncHandler(communityController.feed));
 communityRouter.get("/referrals/me", requireAuth, asyncHandler(communityController.myReferrals));
 communityRouter.get("/social-proof", asyncHandler(communityController.socialProof));

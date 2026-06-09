@@ -14,6 +14,7 @@ import { AppError } from "../utils/AppError.js";
 import { isProfileComplete } from "../utils/identity.js";
 import { communityReferralService } from "./communityReferralService.js";
 import { assertMatchTransition } from "./matchStateMachine.js";
+import { realtimeEventService } from "./realtimeEventService.js";
 import { securityEventService } from "./securityEventService.js";
 
 function generateRoomCode() {
@@ -140,6 +141,17 @@ export const matchRoomService = {
         client
       );
       await communityReferralService.refreshRewardStatusForUser(input.actor.id, client);
+      await realtimeEventService.emitMatchRoomEvent(
+        room.id,
+        {
+          eventType: "match.room.created",
+          entityType: "match_room",
+          entityId: room.id,
+          actorUserId: input.actor.id,
+          payload: { room_code: room.room_code, status: room.status }
+        },
+        client
+      );
 
       await client.query("COMMIT");
       await securityEventService.record({
@@ -181,6 +193,17 @@ export const matchRoomService = {
         client
       );
       await communityReferralService.refreshRewardStatusForUser(actor.id, client);
+      await realtimeEventService.emitMatchRoomEvent(
+        room.id,
+        {
+          eventType: "match.room.opened",
+          entityType: "match_room",
+          entityId: room.id,
+          actorUserId: actor.id,
+          payload: { room_code: room.room_code, status: updated.status }
+        },
+        client
+      );
 
       await client.query("COMMIT");
       await securityEventService.record({
@@ -259,6 +282,17 @@ export const matchRoomService = {
         },
         client
       );
+      await realtimeEventService.emitMatchRoomEvent(
+        room.id,
+        {
+          eventType: "match.participant.joined",
+          entityType: "match_participant",
+          entityId: participant.id,
+          actorUserId: actor.id,
+          payload: { room_code: room.room_code, participant_id: participant.id, status: updatedRoom.status }
+        },
+        client
+      );
 
       await client.query("COMMIT");
       await securityEventService.record({
@@ -306,6 +340,17 @@ export const matchRoomService = {
           actorUserId: input.actor.id,
           reason: input.reason,
           metadata: input.metadata
+        },
+        client
+      );
+      await realtimeEventService.emitMatchRoomEvent(
+        room.id,
+        {
+          eventType: "match.room.transitioned",
+          entityType: "match_room",
+          entityId: room.id,
+          actorUserId: input.actor.id,
+          payload: { from_status: room.status, to_status: input.toStatus, reason: input.reason }
         },
         client
       );
@@ -404,6 +449,22 @@ export const matchRoomService = {
             tournament_match_id: tournamentMatchId,
             participant_id: participant.id,
             check_in_id: checkIn.id
+          }
+        },
+        client
+      );
+      await realtimeEventService.emitMatchRoomEvent(
+        room.id,
+        {
+          eventType: "match.check_in.recorded",
+          entityType: "tournament_match_check_in",
+          entityId: checkIn.id,
+          actorUserId: actor.id,
+          tournamentId,
+          payload: {
+            tournament_match_id: tournamentMatchId,
+            participant_id: participant.id,
+            room_status: room.status
           }
         },
         client

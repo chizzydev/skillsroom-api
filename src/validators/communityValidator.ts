@@ -4,6 +4,15 @@ export const notificationQuerySchema = z.object({
   status: z.enum(["unread", "read", "archived"]).optional()
 });
 
+export const realtimeStreamQuerySchema = z.object({
+  cursor: z
+    .string()
+    .trim()
+    .regex(/^\d+$/, "Cursor must be a numeric event id.")
+    .optional(),
+  limit: z.coerce.number().int().min(1).max(200).optional()
+});
+
 export const notificationParamsSchema = z.object({
   id: z.string().uuid()
 });

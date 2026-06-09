@@ -280,7 +280,7 @@ npm run tournament:launch-checklist
 
 The API gate verifies the schema, routes, controllers, services, and validators that power the operator lifecycle. The web gate verifies the public board, tournament detail, admin command center, linked match workspace, funding/result/settlement/risk/notification screens, admin actions, player actions, and evidence readiness.
 
-Web may return `ready_with_warnings` while local evidence storage is active. This is acceptable only when failed checks are `0` and critical evidence findings are `0`.
+Web should return `ready` for public launch. Any `ready_with_warnings` evidence-provider result is acceptable only for localhost development or controlled provider-migration rehearsals, never as the public closed-beta baseline.
 
 The final launch checklist source is:
 

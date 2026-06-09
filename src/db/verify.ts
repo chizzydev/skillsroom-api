@@ -57,7 +57,8 @@ const requiredTables = [
   "tournament_prize_contributions",
   "tournament_settlements",
   "tournament_payouts",
-  "tournament_refunds"
+  "tournament_refunds",
+  "realtime_events"
 ];
 
 export async function verifyDatabase() {

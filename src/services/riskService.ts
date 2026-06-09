@@ -5,6 +5,7 @@ import { riskQueries } from "../db/queries/riskQueries.js";
 import type { AuthenticatedUser } from "../types/auth.js";
 import type { ModerationActionType, ModerationStatus, RoomHoldStatus, UserRiskFlag } from "../types/domain.js";
 import { AppError } from "../utils/AppError.js";
+import { realtimeEventService } from "./realtimeEventService.js";
 import { securityEventService } from "./securityEventService.js";
 
 type CreateRiskFlagInput = {
@@ -59,6 +60,13 @@ export const riskService = {
       severity: input.severity,
       summary: input.summary,
       createdByUserId: input.actor.id
+    });
+    await realtimeEventService.emitForOperators({
+      eventType: "admin.queue.risk.changed",
+      entityType: "risk_flag",
+      entityId: flag.id,
+      actorUserId: input.actor.id,
+      payload: { severity: flag.severity, status: flag.status, user_id: flag.user_id }
     });
 
     await securityEventService.record({
@@ -117,6 +125,17 @@ export const riskService = {
       if (input.targetUserId && moderationStatus) {
         await riskQueries.updateUserModerationStatus(input.targetUserId, moderationStatus, client);
       }
+      await realtimeEventService.emitForOperators(
+        {
+          eventType: "admin.queue.risk.changed",
+          entityType: "moderation_action",
+          entityId: action.id,
+          matchRoomId: input.matchRoomId ?? null,
+          actorUserId: input.actor.id,
+          payload: { action_type: action.action_type, severity: action.severity }
+        },
+        client
+      );
 
       await client.query("COMMIT");
       await securityEventService.record({
@@ -152,6 +171,21 @@ export const riskService = {
       summary: input.reason,
       createdByUserId: input.actor.id
     });
+    await realtimeEventService.emitMatchRoomEvent(input.matchRoomId, {
+      eventType: "match.hold.created",
+      entityType: "room_hold",
+      entityId: hold.id,
+      actorUserId: input.actor.id,
+      payload: { severity: hold.severity, status: hold.status, reason: hold.reason }
+    });
+    await realtimeEventService.emitForOperators({
+      eventType: "admin.queue.risk.changed",
+      entityType: "room_hold",
+      entityId: hold.id,
+      matchRoomId: input.matchRoomId,
+      actorUserId: input.actor.id,
+      payload: { severity: hold.severity, status: hold.status }
+    });
 
     await securityEventService.record({
       event: "room_hold.created",
@@ -171,6 +205,21 @@ export const riskService = {
       severity: hold.severity,
       summary: releaseNote || "Room hold released.",
       createdByUserId: actor.id
+    });
+    await realtimeEventService.emitMatchRoomEvent(hold.match_room_id, {
+      eventType: "match.hold.released",
+      entityType: "room_hold",
+      entityId: hold.id,
+      actorUserId: actor.id,
+      payload: { status: hold.status, released_at: hold.released_at }
+    });
+    await realtimeEventService.emitForOperators({
+      eventType: "admin.queue.risk.changed",
+      entityType: "room_hold",
+      entityId: hold.id,
+      matchRoomId: hold.match_room_id,
+      actorUserId: actor.id,
+      payload: { status: hold.status, released_at: hold.released_at }
     });
 
     await securityEventService.record({

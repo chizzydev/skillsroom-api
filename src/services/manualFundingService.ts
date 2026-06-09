@@ -12,6 +12,7 @@ import type {
 import type { AuthenticatedUser } from "../types/auth.js";
 import { AppError } from "../utils/AppError.js";
 import { assertMatchTransition } from "./matchStateMachine.js";
+import { realtimeEventService } from "./realtimeEventService.js";
 import { ledgerService } from "./ledgerService.js";
 import { securityEventService } from "./securityEventService.js";
 
@@ -139,6 +140,32 @@ export const manualFundingService = {
         submission_id: submission.id,
         participant_id: participant.id
       }, client);
+      await realtimeEventService.emitMatchRoomEvent(
+        room.id,
+        {
+          eventType: "match.funding.submitted",
+          entityType: "manual_funding_submission",
+          entityId: submission.id,
+          actorUserId: input.actor.id,
+          payload: {
+            participant_id: participant.id,
+            amount_minor: submission.amount_minor,
+            status: submission.status
+          }
+        },
+        client
+      );
+      await realtimeEventService.emitForOperators(
+        {
+          eventType: "admin.queue.funding.changed",
+          entityType: "manual_funding_submission",
+          entityId: submission.id,
+          matchRoomId: room.id,
+          actorUserId: input.actor.id,
+          payload: { status: submission.status, amount_minor: submission.amount_minor }
+        },
+        client
+      );
 
       await client.query("COMMIT");
       await securityEventService.record({
@@ -274,6 +301,32 @@ export const manualFundingService = {
           submission_id: submission.id
         }, client);
       }
+      await realtimeEventService.emitMatchRoomEvent(
+        room.id,
+        {
+          eventType: `match.funding.${nextStatus}`,
+          entityType: "manual_funding_submission",
+          entityId: updatedSubmission.id,
+          actorUserId: input.actor.id,
+          payload: {
+            participant_id: updatedSubmission.participant_id,
+            status: updatedSubmission.status,
+            decision: input.decision
+          }
+        },
+        client
+      );
+      await realtimeEventService.emitForOperators(
+        {
+          eventType: "admin.queue.funding.changed",
+          entityType: "manual_funding_submission",
+          entityId: updatedSubmission.id,
+          matchRoomId: room.id,
+          actorUserId: input.actor.id,
+          payload: { status: updatedSubmission.status, decision: input.decision }
+        },
+        client
+      );
 
       await client.query("COMMIT");
       await securityEventService.record({

@@ -49,6 +49,7 @@ import { assertTournamentTransition } from "./tournamentStateMachine.js";
 import { assertMatchTransition } from "./matchStateMachine.js";
 import { ledgerService } from "./ledgerService.js";
 import { scheduleNotificationEmails } from "./emailNotificationService.js";
+import { realtimeEventService } from "./realtimeEventService.js";
 import { securityEventService } from "./securityEventService.js";
 
 function slugify(value: string) {
@@ -3621,7 +3622,7 @@ async function createTournamentNotification(
   },
   client: Queryable
 ) {
-  return communityQueries.createNotification(
+  const notification = await communityQueries.createNotification(
     {
       userId: input.userId,
       actorUserId: input.actorUserId,
@@ -3638,6 +3639,8 @@ async function createTournamentNotification(
     },
     client
   );
+  await realtimeEventService.emitNotificationCreated(notification, input.actorUserId ?? null, input.tournamentId, client);
+  return notification;
 }
 
 async function assertTournamentHostPermission(
@@ -4199,6 +4202,20 @@ export const tournamentService = {
         },
         client
       ));
+      await realtimeEventService.emitTournamentEvent(
+        tournament.id,
+        {
+          eventType: "tournament.entry.registered",
+          entityType: "tournament_entry",
+          entityId: entry.id,
+          actorUserId: input.actor.id,
+          payload: {
+            entry_status: entry.status,
+            funding_status: entry.funding_status
+          }
+        },
+        client
+      );
 
       await client.query("COMMIT");
       scheduleNotificationEmails(emailNotifications);
@@ -4283,6 +4300,20 @@ export const tournamentService = {
         },
         client
       ));
+      await realtimeEventService.emitTournamentEvent(
+        tournament.id,
+        {
+          eventType: "tournament.entry.checked_in",
+          entityType: "tournament_entry",
+          entityId: updated.id,
+          actorUserId: input.actor.id,
+          payload: {
+            entry_status: updated.status,
+            checked_in_at: updated.checked_in_at
+          }
+        },
+        client
+      );
       await client.query("COMMIT");
       scheduleNotificationEmails(emailNotifications);
       await securityEventService.record({
@@ -4381,6 +4412,37 @@ export const tournamentService = {
         },
         client
       );
+      await realtimeEventService.emitTournamentEvent(
+        tournament.id,
+        {
+          eventType: "tournament.contribution.submitted",
+          entityType: "tournament_prize_contribution",
+          entityId: contribution.id,
+          actorUserId: input.actor.id,
+          payload: {
+            source: contribution.source,
+            status: contribution.status,
+            amount_minor: contribution.amount_minor,
+            tournament_entry_id: contribution.tournament_entry_id
+          }
+        },
+        client
+      );
+      await realtimeEventService.emitForOperators(
+        {
+          eventType: "admin.queue.tournament_contributions.changed",
+          entityType: "tournament_prize_contribution",
+          entityId: contribution.id,
+          tournamentId: tournament.id,
+          actorUserId: input.actor.id,
+          payload: {
+            source: contribution.source,
+            status: contribution.status,
+            amount_minor: contribution.amount_minor
+          }
+        },
+        client
+      );
 
       await client.query("COMMIT");
       await securityEventService.record({
@@ -4429,6 +4491,35 @@ export const tournamentService = {
           client
         );
       }
+      await realtimeEventService.emitTournamentEvent(
+        contribution.tournament_id,
+        {
+          eventType: `tournament.contribution.${nextStatus}`,
+          entityType: "tournament_prize_contribution",
+          entityId: updated.id,
+          actorUserId: input.actor.id,
+          payload: {
+            decision: input.decision,
+            status: updated.status,
+            tournament_entry_id: updated.tournament_entry_id
+          }
+        },
+        client
+      );
+      await realtimeEventService.emitForOperators(
+        {
+          eventType: "admin.queue.tournament_contributions.changed",
+          entityType: "tournament_prize_contribution",
+          entityId: updated.id,
+          tournamentId: contribution.tournament_id,
+          actorUserId: input.actor.id,
+          payload: {
+            status: updated.status,
+            decision: input.decision
+          }
+        },
+        client
+      );
 
       await client.query("COMMIT");
       await securityEventService.record({
@@ -4522,6 +4613,13 @@ export const tournamentService = {
       }
 
       await client.query("COMMIT");
+      await realtimeEventService.emitTournamentEvent(tournament.id, {
+        eventType: "tournament.seeded",
+        entityType: "tournament",
+        entityId: tournament.id,
+        actorUserId: input.actor.id,
+        payload: { seed_mode: input.mode, seeded_entries: seeded.length }
+      });
       await securityEventService.record({
         event: "tournament.seeded",
         actor: input.actor,
@@ -4717,6 +4815,13 @@ export const tournamentService = {
       );
 
       await client.query("COMMIT");
+      await realtimeEventService.emitTournamentEvent(tournament.id, {
+        eventType: "tournament.structure.generated",
+        entityType: "tournament",
+        entityId: tournament.id,
+        actorUserId: input.actor.id,
+        payload: { ...summary, entries: seededEntries.length }
+      });
       await securityEventService.record({
         event: "tournament.structure_generated",
         actor: input.actor,
@@ -4941,6 +5046,19 @@ export const tournamentService = {
       );
 
       await client.query("COMMIT");
+      await realtimeEventService.emitTournamentEvent(tournament.id, {
+        eventType: "tournament.match_rooms.linked",
+        entityType: "tournament",
+        entityId: tournament.id,
+        actorUserId: input.actor.id,
+        payload: {
+          linked_match_rooms: newlyLinked,
+          existing_match_rooms: rooms.length - newlyLinked,
+          skipped_matches: skippedMatches.length,
+          round_id: input.roundId ?? null,
+          match_id: input.matchId ?? null
+        }
+      });
       scheduleNotificationEmails(emailNotifications);
       await securityEventService.record({
         event: "tournament.match_rooms_linked",
@@ -5189,6 +5307,26 @@ export const tournamentService = {
       );
 
       await client.query("COMMIT");
+      await realtimeEventService.emitTournamentEvent(tournament.id, {
+        eventType: `tournament.match.reviewed.${input.decision}`,
+        entityType: "tournament_match",
+        entityId: match.id,
+        actorUserId: input.actor.id,
+        payload: {
+          result_review_id: review.id,
+          winning_entry_id: derivedWinnerSide?.entry_id ?? null,
+          penalized_entry_id: penalizedSide?.entry_id ?? null
+        }
+      });
+      await realtimeEventService.emitForOperators({
+        eventType: "admin.queue.tournament_results.changed",
+        entityType: "tournament_match_result_review",
+        entityId: review.id,
+        tournamentId: tournament.id,
+        matchRoomId: match.match_room_id,
+        actorUserId: input.actor.id,
+        payload: { decision: input.decision, tournament_match_id: match.id }
+      });
       scheduleNotificationEmails(emailNotifications);
       await securityEventService.record({
         event: `tournament.match_result_review.${input.decision}`,
@@ -5406,6 +5544,25 @@ export const tournamentService = {
       );
 
       await client.query("COMMIT");
+      await realtimeEventService.emitTournamentEvent(tournament.id, {
+        eventType: "tournament.settlement.reserved",
+        entityType: "tournament_settlement",
+        entityId: settlement.id,
+        actorUserId: input.actor.id,
+        payload: {
+          payout_count: payouts.length,
+          commission_minor: commissionMinor,
+          payout_pool_minor: payoutPoolMinor
+        }
+      });
+      await realtimeEventService.emitForOperators({
+        eventType: "admin.queue.tournament_settlements.changed",
+        entityType: "tournament_settlement",
+        entityId: settlement.id,
+        tournamentId: tournament.id,
+        actorUserId: input.actor.id,
+        payload: { payout_count: payouts.length, payout_pool_minor: payoutPoolMinor }
+      });
       scheduleNotificationEmails(emailNotifications);
       await securityEventService.record({
         event: "tournament.settlement_reserved",
@@ -5518,6 +5675,21 @@ export const tournamentService = {
         client
       );
       await client.query("COMMIT");
+      await realtimeEventService.emitTournamentEvent(tournament.id, {
+        eventType: "tournament.refunds.reserved",
+        entityType: "tournament",
+        entityId: tournament.id,
+        actorUserId: input.actor.id,
+        payload: { refund_count: refunds.length, refund_minor_total: totalRefundMinor }
+      });
+      await realtimeEventService.emitForOperators({
+        eventType: "admin.queue.tournament_refunds.changed",
+        entityType: "tournament",
+        entityId: tournament.id,
+        tournamentId: tournament.id,
+        actorUserId: input.actor.id,
+        payload: { refund_count: refunds.length, refund_minor_total: totalRefundMinor }
+      });
       scheduleNotificationEmails(emailNotifications);
       await securityEventService.record({
         event: "tournament.refunds_reserved",
@@ -5722,6 +5894,18 @@ export const tournamentService = {
       );
 
       await client.query("COMMIT");
+      await realtimeEventService.emitTournamentEvent(tournament.id, {
+        eventType: "tournament.scores.applied",
+        entityType: "tournament",
+        entityId: tournament.id,
+        actorUserId: input.actor.id,
+        payload: {
+          tournament_match_id: match.id,
+          stage_id: stage.id,
+          completed: completion.completed,
+          result_count: enrichedResults.length
+        }
+      });
       await securityEventService.record({
         event: "tournament.cumulative_scores_applied",
         actor: input.actor,
@@ -5772,6 +5956,17 @@ export const tournamentService = {
       );
 
       await client.query("COMMIT");
+      await realtimeEventService.emitTournamentEvent(tournament.id, {
+        eventType: "tournament.transitioned",
+        entityType: "tournament",
+        entityId: tournament.id,
+        actorUserId: input.actor.id,
+        payload: {
+          from_status: tournament.status,
+          to_status: input.toStatus,
+          reason: input.reason
+        }
+      });
       await securityEventService.record({
         event: "tournament.transitioned",
         actor: input.actor,

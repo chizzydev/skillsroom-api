@@ -1,6 +1,6 @@
 # Evidence Retention Policy
 
-The web app owns local evidence files and sidecar metadata. The API owns evidence access audit events.
+The web app owns provider-backed evidence objects and sidecar metadata. The API owns evidence access audit events.
 
 ## Audit Expectations
 
@@ -43,7 +43,7 @@ Chain-of-custody reviews use `chain_reviewed` so reviews themselves become part 
 
 Evidence quarantine uses `quarantined` when the web app moves media out of active serving, and `restored` when an operator returns that media to active storage.
 
-Permanent deletion uses `deletion_requested`, `deletion_approved`, `deletion_rejected`, and `deleted`. The web app owns the sidecar workflow and media deletion; the API stores the audit trail.
+Permanent deletion uses `deletion_requested`, `deletion_approved`, `deletion_rejected`, and `deleted`. The web app owns the provider/sidecar deletion workflow; the API stores the audit trail.
 
 ## Closed Beta Policy
 

@@ -32,6 +32,7 @@ import type {
 import { AppError } from "../utils/AppError.js";
 import { isProfileComplete, normalizeUsername } from "../utils/identity.js";
 import { scheduleNotificationEmails } from "./emailNotificationService.js";
+import { realtimeEventService } from "./realtimeEventService.js";
 import { securityEventService } from "./securityEventService.js";
 
 type CreateInviteInput = {
@@ -367,6 +368,7 @@ async function fanoutTournamentAnnouncement(
           db
         );
         notifications.push(notification);
+        await realtimeEventService.emitNotificationCreated(notification, actor.id, announcement.tournament_id, db);
       }
     }
   }
@@ -820,12 +822,25 @@ export const communityService = {
   listNotifications: async (actor: AuthenticatedUser, status?: NotificationStatus) =>
     communityQueries.listNotifications(actor.id, status),
 
-  markNotificationRead: async (actor: AuthenticatedUser, notificationId: string) =>
-    communityQueries.markNotificationRead(notificationId, actor.id),
+  markNotificationRead: async (actor: AuthenticatedUser, notificationId: string) => {
+    const notification = await communityQueries.markNotificationRead(notificationId, actor.id);
+    await realtimeEventService.emitNotificationRead(notification, actor.id);
+    return notification;
+  },
 
-  markAllNotificationsRead: async (actor: AuthenticatedUser) => ({
-    updated_count: await communityQueries.markAllNotificationsRead(actor.id)
-  }),
+  markAllNotificationsRead: async (actor: AuthenticatedUser) => {
+    const notifications = await communityQueries.listNotifications(actor.id, "unread");
+    const updated_count = await communityQueries.markAllNotificationsRead(actor.id);
+    await Promise.all(
+      notifications.map((notification) =>
+        realtimeEventService.emitNotificationRead(
+          { ...notification, read_at: new Date().toISOString() },
+          actor.id
+        )
+      )
+    );
+    return { updated_count };
+  },
 
   getPreferences: async (actor: AuthenticatedUser) => communityQueries.getPreferences(actor.id),
 
@@ -910,6 +925,36 @@ export const communityService = {
         client
       );
       emailNotifications.push(notification);
+      await realtimeEventService.emitNotificationCreated(notification, input.actor.id, undefined, client);
+      await realtimeEventService.emitMatchRoomEvent(
+        room.id,
+        {
+          eventType: "room.invite.created",
+          entityType: "room_invite",
+          entityId: invite.id,
+          actorUserId: input.actor.id,
+          payload: {
+            invite_id: invite.id,
+            invitee_user_id: inviteeUserId,
+            room_code: room.room_code
+          }
+        },
+        client
+      );
+      await realtimeEventService.emitForOperators(
+        {
+          eventType: "admin.queue.notifications.changed",
+          entityType: "notification",
+          entityId: notification.id,
+          matchRoomId: room.id,
+          actorUserId: input.actor.id,
+          payload: {
+            notification_type: notification.notification_type,
+            queue: "notifications"
+          }
+        },
+        client
+      );
 
       await communityQueries.createFeedItem(
         {
@@ -1023,6 +1068,36 @@ export const communityService = {
         client
       );
       emailNotifications.push(notification);
+      await realtimeEventService.emitNotificationCreated(notification, input.actor.id, undefined, client);
+      await realtimeEventService.emitMatchRoomEvent(
+        invite.match_room_id,
+        {
+          eventType: `room.invite.${input.response}`,
+          entityType: "room_invite",
+          entityId: invite.id,
+          actorUserId: input.actor.id,
+          payload: {
+            invite_id: invite.id,
+            response: input.response,
+            joined_room_id: joinedRoomId
+          }
+        },
+        client
+      );
+      await realtimeEventService.emitForOperators(
+        {
+          eventType: "admin.queue.notifications.changed",
+          entityType: "notification",
+          entityId: notification.id,
+          matchRoomId: invite.match_room_id,
+          actorUserId: input.actor.id,
+          payload: {
+            notification_type: notification.notification_type,
+            queue: "notifications"
+          }
+        },
+        client
+      );
 
       await client.query("COMMIT");
       scheduleNotificationEmails(emailNotifications);

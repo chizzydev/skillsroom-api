@@ -13,6 +13,7 @@ import type {
 import type { AuthenticatedUser } from "../types/auth.js";
 import { AppError } from "../utils/AppError.js";
 import { assertMatchTransition } from "./matchStateMachine.js";
+import { realtimeEventService } from "./realtimeEventService.js";
 import { securityEventService } from "./securityEventService.js";
 import { tournamentService } from "./tournamentService.js";
 
@@ -157,6 +158,33 @@ export const resultReviewService = {
         result_claim_id: claim.id,
         claimed_winner_participant_id: winner.id
       }, client);
+      await realtimeEventService.emitMatchRoomEvent(
+        room.id,
+        {
+          eventType: "match.result.submitted",
+          entityType: "result_claim",
+          entityId: claim.id,
+          actorUserId: input.actor.id,
+          payload: {
+            status: claim.status,
+            claimed_winner_participant_id: winner.id
+          }
+        },
+        client
+      );
+      await realtimeEventService.emitForOperators(
+        {
+          eventType: "admin.queue.results.changed",
+          entityType: "result_claim",
+          entityId: claim.id,
+          matchRoomId: room.id,
+          actorUserId: input.actor.id,
+          payload: {
+            status: claim.status
+          }
+        },
+        client
+      );
 
       await client.query("COMMIT");
       await securityEventService.record({
@@ -228,6 +256,35 @@ export const resultReviewService = {
         result_claim_id: claim.id,
         response_id: response.id
       }, client);
+      await realtimeEventService.emitMatchRoomEvent(
+        room.id,
+        {
+          eventType: `match.result.${input.response}`,
+          entityType: "result_claim",
+          entityId: claim.id,
+          actorUserId: input.actor.id,
+          payload: {
+            response_id: response.id,
+            response: input.response,
+            status: nextClaimStatus
+          }
+        },
+        client
+      );
+      await realtimeEventService.emitForOperators(
+        {
+          eventType: "admin.queue.results.changed",
+          entityType: "result_claim",
+          entityId: claim.id,
+          matchRoomId: room.id,
+          actorUserId: input.actor.id,
+          payload: {
+            status: nextClaimStatus,
+            response: input.response
+          }
+        },
+        client
+      );
 
       await client.query("COMMIT");
       await securityEventService.record({
@@ -331,6 +388,34 @@ export const resultReviewService = {
           client
         );
       }
+      await realtimeEventService.emitMatchRoomEvent(
+        room.id,
+        {
+          eventType: `match.result.reviewed.${input.decision}`,
+          entityType: "result_claim",
+          entityId: updatedClaim.id,
+          actorUserId: input.actor.id,
+          payload: {
+            decision: input.decision,
+            status: updatedClaim.status
+          }
+        },
+        client
+      );
+      await realtimeEventService.emitForOperators(
+        {
+          eventType: "admin.queue.results.changed",
+          entityType: "result_claim",
+          entityId: updatedClaim.id,
+          matchRoomId: room.id,
+          actorUserId: input.actor.id,
+          payload: {
+            status: updatedClaim.status,
+            decision: input.decision
+          }
+        },
+        client
+      );
 
       await client.query("COMMIT");
       await securityEventService.record({

@@ -1,6 +1,14 @@
 # Skill Rooms API Implementation Status
 
-Last updated: 2026-06-01
+Last updated: 2026-06-09
+
+## Realtime Product Feel
+
+- Added durable realtime event infrastructure with `realtime_events` storage, audience scoping for player/operator visibility, and resumable event cursors.
+- Added authenticated SSE stream at `/community/realtime/stream` for player and operator sessions.
+- New stream connections now start from the latest visible event when no cursor is supplied, preventing fresh page loads from replaying old backlog as if it were new live activity.
+- Core room, tournament, notification, funding, result, settlement, refund, moderation, and queue workflows now emit realtime events at commit boundaries.
+- This layer is intentionally durable-first, so reconnects can resume from the last event id instead of relying on best-effort in-memory fanout only.
 
 ## V3 Recovery Track
 
@@ -1766,7 +1774,7 @@ Result: all passed.
 - Evidence access audit records now persist retention state details in `security_events.metadata`.
 - Added validator coverage for retention-expired audit events.
 - Added `docs/evidence-retention-policy.md` to document API-side audit expectations.
-- The API remains the audit authority while the web app remains the local file/sidecar retention authority.
+- The API remains the audit authority while the web app remains the provider-backed evidence retention authority.
 
 ## Tournament Engine Phase T33 Verification Run
 
@@ -1788,7 +1796,7 @@ Result: all passed.
 - Legal-hold mutation audit events carry retention state, retain-until timestamp, and legal-hold status.
 - Added validator coverage for legal-hold audit payloads.
 - Updated API evidence retention policy docs with legal-hold audit expectations.
-- API remains the persistent audit authority while web sidecars remain the local evidence retention authority.
+- API remains the persistent audit authority while web evidence metadata remains the provider-backed retention authority.
 
 ## Tournament Engine Phase T34 Verification Run
 
