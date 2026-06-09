@@ -4,9 +4,13 @@ import { securityPolicy } from "../config/securityPolicy.js";
 import type { AuthenticatedUser } from "../types/auth.js";
 import { AppError } from "../utils/AppError.js";
 
-function sign(userId: string, timestampMs: number) {
+function windowMs() {
+  return securityPolicy.adminActions.sensitiveStepUpWindowMinutes * 60 * 1000;
+}
+
+function sign(userId: string, sessionId: string, timestampMs: number) {
   return createHmac("sha256", env.ADMIN_STEP_UP_SECRET)
-    .update(`${userId}.${timestampMs}`)
+    .update(`${userId}.${sessionId}.${timestampMs}`)
     .digest("base64url");
 }
 
@@ -17,11 +21,15 @@ function safeEqual(a: string, b: string) {
 }
 
 export function createStepUpToken(user: AuthenticatedUser, issuedAtMs = Date.now()) {
-  if (env.NODE_ENV === "production") {
-    throw new AppError("Step-up token issuing is not exposed by the API in production.", 403, "STEP_UP_ISSUE_DISABLED");
+  if (!user.sessionId) {
+    throw new AppError("Authenticated session is required for admin step-up.", 401, "SESSION_REQUIRED");
   }
 
-  return `${issuedAtMs}.${sign(user.id, issuedAtMs)}`;
+  return `${issuedAtMs}.${sign(user.id, user.sessionId, issuedAtMs)}`;
+}
+
+export function getStepUpExpiresAt(issuedAtMs: number) {
+  return new Date(issuedAtMs + windowMs());
 }
 
 export function verifyStepUpToken(user: AuthenticatedUser, token?: string) {
@@ -35,13 +43,15 @@ export function verifyStepUpToken(user: AuthenticatedUser, token?: string) {
   if (!Number.isFinite(timestampMs) || !providedSignature) {
     throw new AppError("Admin step-up token is invalid.", 403, "ADMIN_STEP_UP_INVALID");
   }
+  if (!user.sessionId) {
+    throw new AppError("Authenticated session is required for admin step-up.", 401, "SESSION_REQUIRED");
+  }
 
-  const windowMs = securityPolicy.adminActions.sensitiveStepUpWindowMinutes * 60 * 1000;
-  if (Date.now() - timestampMs > windowMs || timestampMs > Date.now() + 30_000) {
+  if (Date.now() - timestampMs > windowMs() || timestampMs > Date.now() + 30_000) {
     throw new AppError("Admin step-up has expired.", 403, "ADMIN_STEP_UP_EXPIRED");
   }
 
-  const expectedSignature = sign(user.id, timestampMs);
+  const expectedSignature = sign(user.id, user.sessionId, timestampMs);
   if (!safeEqual(providedSignature, expectedSignature)) {
     throw new AppError("Admin step-up token is invalid.", 403, "ADMIN_STEP_UP_INVALID");
   }

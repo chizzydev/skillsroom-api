@@ -90,7 +90,7 @@ Development helpers can exist, but they must be clearly isolated:
 | 2 | Auth Schema Migration | Done | Added credential, session, reset, login attempt, and audit-event tables. |
 | 3 | Auth Service | Done | Added register/login/refresh/logout/session revocation and password reset foundation. |
 | 4 | Web Session Bridge | Done | Replaced role-picker dev sign-in with real forms and session cookies. |
-| 5 | Admin Step-Up Upgrade | Next | Tie step-up to authenticated admin session rather than raw manual token fields. |
+| 5 | Admin Step-Up Upgrade | Done | Step-up is now tied to the authenticated admin session with password-confirmed issuance instead of raw manual token fields. |
 | 6 | Launch Check Update | Pending | Block production when dev auth or unsafe secrets are enabled. |
 
 ## Next Instruction

@@ -5,7 +5,8 @@ const admin = {
   id: "admin-1",
   role: "admin" as const,
   status: "active" as const,
-  email: "admin@example.com"
+  email: "admin@example.com",
+  sessionId: "session-1"
 };
 
 describe("adminStepUpService", () => {
@@ -17,5 +18,10 @@ describe("adminStepUpService", () => {
   it("rejects a token signed for another admin", () => {
     const token = createStepUpToken(admin);
     expect(() => verifyStepUpToken({ ...admin, id: "admin-2" }, token)).toThrow("invalid");
+  });
+
+  it("rejects a token signed for another session", () => {
+    const token = createStepUpToken(admin);
+    expect(() => verifyStepUpToken({ ...admin, sessionId: "session-2" }, token)).toThrow("invalid");
   });
 });

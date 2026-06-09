@@ -2,6 +2,14 @@
 
 Last updated: 2026-06-09
 
+## Admin Step-Up UX Hardening
+
+- Added production-capable `POST /auth/step-up` so authenticated operators can confirm their current password before sensitive actions.
+- Step-up tokens are now bound to both the authenticated admin user and the current session, not just the user identity.
+- Added expiry metadata in the step-up confirmation response so the web app can present a real unlock window instead of a raw token field.
+- Sensitive admin mutations still enforce `x-admin-step-up`, but the intended operator experience is now password-confirmed session unlock, not token copy-paste.
+- Failed and successful step-up confirmations now emit auth audit events for operator traceability.
+
 ## Realtime Product Feel
 
 - Added durable realtime event infrastructure with `realtime_events` storage, audience scoping for player/operator visibility, and resumable event cursors.
@@ -308,7 +316,7 @@ Result: all passed, with zero audit vulnerabilities. Supabase verification confi
   - `POST /match-rooms/:id/funding-submissions`
   - `GET /admin/funding/submissions`
   - `POST /admin/funding/submissions/:id/review`
-- Admin review route requires support-or-higher role and admin step-up token.
+- Admin review route requires support-or-higher role and admin step-up confirmation.
 - Expanded database verification to include Phase 6 tables.
 
 ## Phase 6 Verification Run
@@ -354,7 +362,7 @@ Result: all passed, with zero audit vulnerabilities. Supabase migration `004_man
   - `POST /match-rooms/result-claims/:id/responses`
   - `GET /admin/results/claims`
   - `POST /admin/results/claims/:id/review`
-- Admin result review requires moderator-or-higher role and admin step-up token.
+- Admin result review requires moderator-or-higher role and admin step-up confirmation.
 - Expanded database verification to include Phase 7 tables.
 
 ## Phase 7 Verification Run
@@ -414,7 +422,7 @@ Result: all passed, with zero audit vulnerabilities. Supabase migration `005_evi
   - `GET /admin/settlements/refunds`
   - `POST /admin/settlements/refunds`
   - `POST /admin/settlements/refunds/:id/complete`
-- All money-moving settlement/refund mutations require admin role and admin step-up token.
+- All money-moving settlement/refund mutations require admin role and admin step-up confirmation.
 - Expanded database verification to include Phase 8 tables.
 
 ## Phase 8 Verification Run
@@ -458,7 +466,7 @@ Result: all passed, with zero audit vulnerabilities. Supabase migration `006_set
   - `GET /admin/risk/room-holds`
   - `POST /admin/risk/room-holds`
   - `POST /admin/risk/room-holds/:id/release`
-- Restrictive account moderation actions require admin role and admin step-up token.
+- Restrictive account moderation actions require admin role and admin step-up confirmation.
 - Expanded database verification to include Phase 9 moderation tables.
 
 ## Phase 9 Verification Run

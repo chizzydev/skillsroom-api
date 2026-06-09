@@ -14,7 +14,8 @@ import type {
   PasswordResetCompleteRequest,
   PasswordResetRequest,
   RefreshRequest,
-  RegisterRequest
+  RegisterRequest,
+  StepUpRequest
 } from "../validators/authValidator.js";
 export const authController = {
   ownerSetupStatus: async (_req: Request, res: Response) => {
@@ -40,6 +41,16 @@ export const authController = {
   login: async (req: Request, res: Response) => {
     const session = await ownedAuthService.login(req.body as LoginRequest, buildRequestContext(req));
     res.json(ok(session));
+  },
+
+  stepUp: async (req: Request, res: Response) => {
+    if (!req.authUser) {
+      throw new AppError("Authentication is required.", 401, "AUTH_REQUIRED");
+    }
+
+    res.json(
+      ok(await ownedAuthService.confirmAdminStepUp(req.authUser, req.body as StepUpRequest, buildRequestContext(req)))
+    );
   },
 
   google: async (req: Request, res: Response) => {

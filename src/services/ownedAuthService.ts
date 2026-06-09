@@ -14,6 +14,7 @@ import type { Queryable } from "../db/dbTypes.js";
 import { hashPassword, verifyPassword } from "./passwordService.js";
 import { verifyGoogleIdToken } from "./googleIdentityService.js";
 import { communityReferralService } from "./communityReferralService.js";
+import { createStepUpToken, getStepUpExpiresAt } from "./adminStepUpService.js";
 import type {
   AuthAttemptContext,
   AuthenticatedUser,
@@ -26,7 +27,8 @@ import type {
   OwnerSetupRequest,
   PasswordResetCompleteRequest,
   PasswordResetRequest,
-  RegisterRequest
+  RegisterRequest,
+  StepUpRequest
 } from "../validators/authValidator.js";
 import { AppError } from "../utils/AppError.js";
 import { normalizeUsername } from "../utils/identity.js";
@@ -381,6 +383,60 @@ export const ownedAuthService = {
     });
 
     return buildSessionResponse(user, context);
+  },
+
+  confirmAdminStepUp: async (
+    actor: AuthenticatedUser,
+    input: StepUpRequest,
+    context: AuthAttemptContext
+  ): Promise<{ step_up_token: string; expires_at: string }> => {
+    if (!["support", "moderator", "admin", "owner"].includes(actor.role)) {
+      throw new AppError("Admin access is required for step-up confirmation.", 403, "ADMIN_STEP_UP_FORBIDDEN");
+    }
+    if (!actor.sessionId) {
+      throw new AppError("Authenticated session is required for admin step-up.", 401, "SESSION_REQUIRED");
+    }
+
+    const credential = await authQueries.findCredential(actor.id);
+    if (!credential) {
+      throw new AppError(
+        "This admin account does not have a password configured for step-up confirmation.",
+        409,
+        "STEP_UP_PASSWORD_NOT_CONFIGURED"
+      );
+    }
+
+    const isValid = await verifyPassword(input.password, credential.password_hash);
+    if (!isValid) {
+      await authQueries.recordAuditEvent({
+        eventName: "auth.step_up_failed",
+        userId: actor.id,
+        sessionId: actor.sessionId,
+        email: actor.email,
+        ipHash: hashIp(context.ipAddress),
+        userAgent: context.userAgent,
+        metadata: { reason: "invalid_password" }
+      });
+      throw new AppError("Password confirmation failed.", 401, "STEP_UP_INVALID_CREDENTIALS");
+    }
+
+    const issuedAtMs = Date.now();
+    const stepUpToken = createStepUpToken(actor, issuedAtMs);
+    const expiresAt = getStepUpExpiresAt(issuedAtMs);
+
+    await authQueries.recordAuditEvent({
+      eventName: "auth.step_up_confirmed",
+      userId: actor.id,
+      sessionId: actor.sessionId,
+      email: actor.email,
+      ipHash: hashIp(context.ipAddress),
+      userAgent: context.userAgent
+    });
+
+    return {
+      step_up_token: stepUpToken,
+      expires_at: expiresAt.toISOString()
+    };
   },
 
   google: async (input: GoogleAuthRequest, context: AuthAttemptContext): Promise<AuthSessionResponse> => {

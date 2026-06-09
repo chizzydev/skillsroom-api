@@ -11,7 +11,8 @@ import {
   passwordResetCompleteSchema,
   passwordResetRequestSchema,
   refreshRequestSchema,
-  registerRequestSchema
+  registerRequestSchema,
+  stepUpRequestSchema
 } from "../validators/authValidator.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 
@@ -35,6 +36,13 @@ authRouter.post(
   sensitiveMutationLimiter,
   validateRequest({ body: loginRequestSchema }),
   asyncHandler(authController.login)
+);
+authRouter.post(
+  "/step-up",
+  requireAuth,
+  sensitiveMutationLimiter,
+  validateRequest({ body: stepUpRequestSchema }),
+  asyncHandler(authController.stepUp)
 );
 authRouter.post(
   "/google",

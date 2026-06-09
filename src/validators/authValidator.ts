@@ -33,6 +33,10 @@ export const loginRequestSchema = z.object({
   password: z.string().min(1).max(128)
 });
 
+export const stepUpRequestSchema = z.object({
+  password: z.string().min(1).max(128)
+});
+
 export const googleAuthRequestSchema = z.object({
   id_token: z.string().min(20),
   referral_code: z.string().trim().min(4).max(20).regex(/^[A-Za-z0-9]+$/).optional()
@@ -63,6 +67,7 @@ export const ownerSetupRequestSchema = z.object({
 
 export type RegisterRequest = z.infer<typeof registerRequestSchema>;
 export type LoginRequest = z.infer<typeof loginRequestSchema>;
+export type StepUpRequest = z.infer<typeof stepUpRequestSchema>;
 export type GoogleAuthRequest = z.infer<typeof googleAuthRequestSchema>;
 export type RefreshRequest = z.infer<typeof refreshRequestSchema>;
 export type PasswordResetRequest = z.infer<typeof passwordResetRequestSchema>;
