@@ -20,6 +20,21 @@ describe("resultValidator", () => {
     expect(parsed.score_summary).toBe("2-1");
   });
 
+  it("accepts a result claim without a score summary", () => {
+    const parsed = submitResultClaimSchema.parse({
+      claimed_winner_participant_id: "00000000-0000-4000-8000-000000000001",
+      evidence: [
+        {
+          evidence_type: "screenshot",
+          uri: evidenceFileUrl,
+          title: "Final scoreboard"
+        }
+      ]
+    });
+
+    expect(parsed.score_summary).toBeUndefined();
+  });
+
   it("rejects loose internal evidence file paths", () => {
     expect(() =>
       submitResultClaimSchema.parse({

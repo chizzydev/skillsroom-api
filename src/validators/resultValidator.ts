@@ -20,7 +20,7 @@ const evidenceItemSchema = z.object({
 
 export const submitResultClaimSchema = z.object({
   claimed_winner_participant_id: z.string().uuid(),
-  score_summary: z.string().trim().min(2).max(80),
+  score_summary: z.string().trim().min(2).max(80).optional(),
   note: z.string().trim().min(2).max(500).optional(),
   evidence: z.array(evidenceItemSchema).min(1).max(6)
 });

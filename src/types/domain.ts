@@ -381,7 +381,7 @@ export type MatchResultClaim = {
   claimed_winner_participant_id: string;
   claimed_winner_user_id: string;
   status: ResultClaimStatus;
-  score_summary: string;
+  score_summary: string | null;
   note: string | null;
   submitted_at: string;
   resolved_by_user_id: string | null;

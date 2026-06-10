@@ -49,6 +49,15 @@ export const matchRoomController = {
     res.json(ok({ room }));
   },
 
+  startPlay: async (req: Request, res: Response) => {
+    const room = await matchRoomService.startPlay(
+      requiredParam(req.params.id, "id"),
+      requireUser(req)
+    );
+
+    res.json(ok({ room }));
+  },
+
   join: async (req: Request, res: Response) => {
     const result = await matchRoomService.joinRoomByCode(req.body.room_code, requireUser(req));
     res.status(201).json(ok(result));

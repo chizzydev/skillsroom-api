@@ -26,7 +26,7 @@ export const resultQueries = {
       claimantUserId: string;
       claimedWinnerParticipantId: string;
       claimedWinnerUserId: string;
-      scoreSummary: string;
+      scoreSummary?: string | null;
       note?: string;
     },
     db: Queryable
@@ -49,7 +49,7 @@ export const resultQueries = {
         input.claimantUserId,
         input.claimedWinnerParticipantId,
         input.claimedWinnerUserId,
-        input.scoreSummary,
+        input.scoreSummary ?? null,
         input.note ?? null
       ]
     );

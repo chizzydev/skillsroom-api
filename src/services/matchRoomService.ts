@@ -222,6 +222,107 @@ export const matchRoomService = {
     }
   },
 
+  startPlay: async (matchRoomId: string, actor: AuthenticatedUser): Promise<MatchRoom> => {
+    const client = await dbPool.connect();
+    try {
+      await client.query("BEGIN");
+      await appUserQueries.upsert(
+        {
+          id: actor.id,
+          email: actor.email,
+          role: actor.role,
+          status: actor.status
+        },
+        client
+      );
+
+      const room = await matchRoomQueries.findByIdForUpdate(matchRoomId, client);
+      if (!room) throw new AppError("Match room was not found.", 404, "MATCH_ROOM_NOT_FOUND");
+      if (room.status !== "funded") {
+        throw new AppError("This room is not ready to start play yet.", 409, "ROOM_NOT_READY_TO_START");
+      }
+
+      const participants = await matchRoomQueries.listParticipants(room.id, client);
+      const joinedParticipants = participants.filter((participant) => participant.participant_status === "joined");
+      const isJoinedParticipant = joinedParticipants.some((participant) => participant.user_id === actor.id);
+      const isOperator = ["moderator", "admin", "owner"].includes(actor.role);
+      if (!isJoinedParticipant && !isOperator) {
+        throw new AppError("Only joined room players or operators can start play.", 403, "ROOM_START_FORBIDDEN");
+      }
+
+      if (joinedParticipants.length !== room.max_participants) {
+        throw new AppError("All player slots must be joined before the match can start.", 409, "ROOM_NOT_FULL");
+      }
+
+      const unapprovedParticipant = joinedParticipants.find((participant) => participant.funding_status !== "approved");
+      if (unapprovedParticipant) {
+        throw new AppError("All player funding must be approved before the match can start.", 409, "ROOM_FUNDING_NOT_APPROVED");
+      }
+
+      const tournamentId = metadataString(room.metadata, "tournament_id");
+      const tournamentMatchId = metadataString(room.metadata, "tournament_match_id");
+      if (tournamentId && tournamentMatchId) {
+        const checkIns = await matchRoomQueries.listTournamentMatchCheckIns(room.id, client);
+        const checkedInParticipantIds = new Set(checkIns.map((item) => item.participant_id));
+        const missingCheckIn = joinedParticipants.find((participant) => !checkedInParticipantIds.has(participant.id));
+        if (missingCheckIn) {
+          throw new AppError("Both tournament players must check in before the match can start.", 409, "TOURNAMENT_MATCH_CHECK_IN_REQUIRED");
+        }
+      }
+
+      const updated = await matchRoomQueries.updateStatus(room.id, "active", client);
+      await matchRoomQueries.createStateEvent(
+        {
+          matchRoomId: room.id,
+          fromStatus: room.status,
+          toStatus: "active",
+          actorUserId: actor.id,
+          reason: "match_play_started",
+          metadata: {
+            started_by_user_id: actor.id,
+            tournament_id: tournamentId,
+            tournament_match_id: tournamentMatchId
+          }
+        },
+        client
+      );
+      await realtimeEventService.emitMatchRoomEvent(
+        room.id,
+        {
+          eventType: "match.room.play_started",
+          entityType: "match_room",
+          entityId: room.id,
+          actorUserId: actor.id,
+          tournamentId: tournamentId ?? undefined,
+          payload: {
+            from_status: room.status,
+            to_status: updated.status
+          }
+        },
+        client
+      );
+
+      await client.query("COMMIT");
+      await securityEventService.record({
+        event: "match_room.play_started",
+        actor,
+        message: "Match room moved into active play.",
+        metadata: {
+          match_room_id: room.id,
+          from_status: room.status,
+          to_status: updated.status
+        }
+      });
+
+      return updated;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  },
+
   joinRoomByCode: async (
     roomCode: string,
     actor: AuthenticatedUser

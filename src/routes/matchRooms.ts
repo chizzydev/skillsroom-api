@@ -53,6 +53,13 @@ matchRoomsRouter.post(
   asyncHandler(matchRoomController.tournamentCheckIn)
 );
 
+matchRoomsRouter.post(
+  "/:id/start-play",
+  requireAuth,
+  validateRequest({ params: matchRoomParamsSchema }),
+  asyncHandler(matchRoomController.startPlay)
+);
+
 matchRoomsRouter.get(
   "/:id/funding",
   requireAuth,

@@ -23,7 +23,7 @@ type SubmitResultClaimInput = {
   matchRoomId: string;
   actor: AuthenticatedUser;
   claimedWinnerParticipantId: string;
-  scoreSummary: string;
+  scoreSummary?: string;
   note?: string;
   evidence: EvidenceInput[];
 };
@@ -383,7 +383,7 @@ export const resultReviewService = {
             participants,
             actorUserId: input.actor.id,
             resultClaimId: claim.id,
-            scoreSummary: claim.score_summary
+            scoreSummary: claim.score_summary ?? undefined
           },
           client
         );
