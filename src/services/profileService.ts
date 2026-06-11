@@ -2,8 +2,9 @@ import { dbPool } from "../config/db.js";
 import { appUserQueries } from "../db/queries/appUserQueries.js";
 import { gameQueries } from "../db/queries/gameQueries.js";
 import { profileQueries } from "../db/queries/profileQueries.js";
+import { settlementQueries } from "../db/queries/settlementQueries.js";
 import type { AuthenticatedUser } from "../types/auth.js";
-import type { JsonRecord } from "../types/domain.js";
+import type { JsonRecord, PlayerPayoutProfile } from "../types/domain.js";
 import { AppError } from "../utils/AppError.js";
 import { isProfileComplete, normalizeGameHandle, normalizeUsername } from "../utils/identity.js";
 import { communityReferralService } from "./communityReferralService.js";
@@ -34,6 +35,23 @@ type UpsertGameAccountInput = {
   metadata?: JsonRecord;
 };
 
+type UpsertPayoutProfileInput = {
+  actor: AuthenticatedUser;
+  recipientName: string;
+  bankName: string;
+  accountNumber: string;
+  bankCode?: string;
+  payoutNote?: string;
+  currency: string;
+  metadata?: JsonRecord;
+};
+
+function maskAccountNumber(accountNumber: string) {
+  const digits = accountNumber.replace(/\s+/g, "");
+  if (digits.length <= 4) return digits;
+  return `${"*".repeat(Math.max(0, digits.length - 4))}${digits.slice(-4)}`;
+}
+
 async function ensureAppUser(actor: AuthenticatedUser) {
   return appUserQueries.upsert({
     id: actor.id,
@@ -46,17 +64,23 @@ async function ensureAppUser(actor: AuthenticatedUser) {
 export const profileService = {
   getMe: async (actor: AuthenticatedUser) => {
     await ensureAppUser(actor);
-    const [profile, gameAccounts, riskFlags] = await Promise.all([
+    const [profile, gameAccounts, riskFlags, payoutProfile, payoutHistory, refundHistory] = await Promise.all([
       profileQueries.findProfileByUserId(actor.id),
       profileQueries.listGameAccounts(actor.id),
-      profileQueries.listRiskFlags(actor.id)
+      profileQueries.listRiskFlags(actor.id),
+      profileQueries.findPayoutProfileByUserId(actor.id),
+      settlementQueries.listUserPayoutHistory(actor.id),
+      settlementQueries.listUserRefundHistory(actor.id)
     ]);
 
     return {
       user: actor,
       profile,
+      payout_profile: payoutProfile,
       game_accounts: gameAccounts,
       risk_flags: riskFlags,
+      payout_history: payoutHistory,
+      refund_history: refundHistory,
       completion: {
         complete: isProfileComplete({
           username: profile?.username,
@@ -70,6 +94,57 @@ export const profileService = {
         ].filter(Boolean)
       }
     };
+  },
+
+  upsertPayoutProfile: async (input: UpsertPayoutProfileInput): Promise<PlayerPayoutProfile> => {
+    const accountNumber = input.accountNumber.replace(/\s+/g, "");
+    if (!/^\d{6,20}$/.test(accountNumber)) {
+      throw new AppError("Enter a valid bank account number.", 400, "INVALID_ACCOUNT_NUMBER");
+    }
+
+    const client = await dbPool.connect();
+    try {
+      await client.query("BEGIN");
+      await appUserQueries.upsert(
+        {
+          id: input.actor.id,
+          email: input.actor.email,
+          role: input.actor.role,
+          status: input.actor.status
+        },
+        client
+      );
+
+      const payoutProfile = await profileQueries.upsertPayoutProfile(
+        {
+          userId: input.actor.id,
+          recipientName: input.recipientName,
+          bankName: input.bankName,
+          accountNumber,
+          accountNumberMasked: maskAccountNumber(accountNumber),
+          bankCode: input.bankCode,
+          payoutNote: input.payoutNote,
+          currency: input.currency,
+          metadata: input.metadata
+        },
+        client
+      );
+
+      await client.query("COMMIT");
+      await securityEventService.record({
+        event: "profile.payout_profile_upserted",
+        actor: input.actor,
+        message: "Player payout profile upserted.",
+        metadata: { currency: payoutProfile.currency }
+      });
+
+      return payoutProfile;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
   },
 
   upsertProfile: async (input: UpsertProfileInput) => {

@@ -1,12 +1,23 @@
 import { dbPool } from "../config/db.js";
 import { fundingQueries } from "../db/queries/fundingQueries.js";
 import { appUserQueries } from "../db/queries/appUserQueries.js";
+import { communityQueries } from "../db/queries/communityQueries.js";
 import { matchRoomQueries } from "../db/queries/matchRoomQueries.js";
+import { profileQueries } from "../db/queries/profileQueries.js";
 import { resultQueries } from "../db/queries/resultQueries.js";
 import { settlementQueries } from "../db/queries/settlementQueries.js";
 import type { Queryable } from "../db/dbTypes.js";
 import type { AuthenticatedUser } from "../types/auth.js";
-import type { MatchParticipant, MatchRoom, MatchRoomStatus, PayoutStatus, RefundStatus, SettlementStatus } from "../types/domain.js";
+import type {
+  MatchParticipant,
+  MatchResultClaim,
+  MatchRoom,
+  MatchRoomStatus,
+  PayoutStatus,
+  PlayerPayoutProfile,
+  RefundStatus,
+  SettlementStatus
+} from "../types/domain.js";
 import { AppError } from "../utils/AppError.js";
 import { assertMatchTransition, listAllowedMatchTransitions } from "./matchStateMachine.js";
 import { ledgerService } from "./ledgerService.js";
@@ -71,6 +82,268 @@ function calculateCommission(grossPoolMinor: number, commissionBps: number) {
   return Math.floor((grossPoolMinor * commissionBps) / 10_000);
 }
 
+function snapshotPayoutProfile(profile: PlayerPayoutProfile | null | undefined) {
+  if (!profile) {
+    return {
+      recipientName: null,
+      bankName: null,
+      accountNumberMasked: null,
+      bankCode: null,
+      payoutNote: null,
+      instructionStatus: "missing" as const
+    };
+  }
+
+  return {
+    recipientName: profile.recipient_name,
+    bankName: profile.bank_name,
+    accountNumberMasked: profile.account_number_masked,
+    bankCode: profile.bank_code,
+    payoutNote: profile.payout_note,
+    instructionStatus: "ready" as const
+  };
+}
+
+async function notifySettlementQueued(
+  input: {
+    userId: string;
+    actorUserId: string;
+    matchRoomId: string;
+    roomCode: string;
+    roomTitle: string | null;
+    notificationType: "match_payout_queued" | "match_refund_queued";
+    title: string;
+    body: string;
+    metadata: Record<string, unknown>;
+  },
+  client: Queryable
+) {
+  const notification = await communityQueries.createNotification(
+    {
+      userId: input.userId,
+      actorUserId: input.actorUserId,
+      title: input.title,
+      body: input.body,
+      actionUrl: `/profile#settlement-history`,
+      notificationType: input.notificationType,
+      matchRoomId: input.matchRoomId,
+      metadata: {
+        room_code: input.roomCode,
+        room_title: input.roomTitle,
+        ...input.metadata
+      }
+    },
+    client
+  );
+  await realtimeEventService.emitNotificationCreated(notification, input.actorUserId, undefined, client);
+}
+
+async function reserveSettlementInTransaction(
+  input: {
+    room: MatchRoom;
+    approvedClaim: MatchResultClaim;
+    actorUserId: string;
+    notes?: string;
+  },
+  client: Queryable
+) {
+  const existing = await settlementQueries.findSettlementByRoom(input.room.id, client);
+  if (existing) {
+    throw new AppError("Settlement has already been reserved for this room.", 409, "SETTLEMENT_ALREADY_RESERVED");
+  }
+
+  const participants = await matchRoomQueries.listParticipants(input.room.id, client);
+  const fundedParticipants = approvedParticipants(participants);
+  if (fundedParticipants.length !== input.room.max_participants) {
+    throw new AppError("All participants must have approved funding before settlement.", 409, "ROOM_NOT_FULLY_FUNDED");
+  }
+
+  const winner = fundedParticipants.find((participant) => participant.id === input.approvedClaim.claimed_winner_participant_id);
+  if (!winner) throw new AppError("Approved winner is not a funded participant.", 409, "WINNER_NOT_FUNDED");
+
+  const grossPoolMinor = input.room.entry_amount_minor * fundedParticipants.length;
+  const commissionMinor = calculateCommission(grossPoolMinor, input.room.commission_bps);
+  const payoutMinor = grossPoolMinor - commissionMinor;
+  const winnerPayoutProfile = await profileQueries.findPayoutProfileByUserId(winner.user_id, client);
+  const payoutSnapshot = snapshotPayoutProfile(winnerPayoutProfile);
+
+  const settlement = await settlementQueries.createSettlement(
+    {
+      matchRoomId: input.room.id,
+      resultClaimId: input.approvedClaim.id,
+      winnerParticipantId: winner.id,
+      winnerUserId: winner.user_id,
+      currency: input.room.currency,
+      grossPoolMinor,
+      commissionBps: input.room.commission_bps,
+      commissionMinor,
+      payoutMinor,
+      reservedByUserId: input.actorUserId,
+      notes: input.notes
+    },
+    client
+  );
+
+  const payout = await settlementQueries.createPayout(
+    {
+      settlementId: settlement.id,
+      matchRoomId: input.room.id,
+      participantId: winner.id,
+      userId: winner.user_id,
+      currency: input.room.currency,
+      amountMinor: payoutMinor,
+      queuedByUserId: input.actorUserId,
+      recipientName: payoutSnapshot.recipientName,
+      bankName: payoutSnapshot.bankName,
+      accountNumberMasked: payoutSnapshot.accountNumberMasked,
+      bankCode: payoutSnapshot.bankCode,
+      payoutNote: payoutSnapshot.payoutNote,
+      instructionStatus: payoutSnapshot.instructionStatus
+    },
+    client
+  );
+
+  await ledgerService.appendBalancedTransaction(
+    [
+      {
+        matchRoomId: input.room.id,
+        participantId: null,
+        userId: null,
+        entryType: "settlement_reserved",
+        direction: "debit",
+        accountType: "match_escrow",
+        currency: input.room.currency,
+        amountMinor: grossPoolMinor,
+        sourceType: "match_settlement",
+        sourceId: settlement.id,
+        createdByUserId: input.actorUserId
+      },
+      {
+        matchRoomId: input.room.id,
+        participantId: winner.id,
+        userId: winner.user_id,
+        entryType: "settlement_reserved",
+        direction: "credit",
+        accountType: "player_receivable",
+        currency: input.room.currency,
+        amountMinor: payoutMinor,
+        sourceType: "match_payout",
+        sourceId: payout.id,
+        createdByUserId: input.actorUserId
+      },
+      {
+        matchRoomId: input.room.id,
+        participantId: null,
+        userId: null,
+        entryType: "commission_reserved",
+        direction: "credit",
+        accountType: "commission_revenue",
+        currency: input.room.currency,
+        amountMinor: commissionMinor,
+        sourceType: "match_settlement",
+        sourceId: settlement.id,
+        createdByUserId: input.actorUserId
+      }
+    ],
+    client
+  );
+
+  await realtimeEventService.emitMatchRoomEvent(
+    input.room.id,
+    {
+      eventType: "match.settlement.reserved",
+      entityType: "match_settlement",
+      entityId: settlement.id,
+      actorUserId: input.actorUserId,
+      payload: {
+        payout_id: payout.id,
+        payout_minor: payout.amount_minor,
+        commission_minor: commissionMinor,
+        instruction_status: payout.instruction_status
+      }
+    },
+    client
+  );
+  await realtimeEventService.emitForOperators(
+    {
+      eventType: "admin.queue.settlements.changed",
+      entityType: "match_payout",
+      entityId: payout.id,
+      matchRoomId: input.room.id,
+      actorUserId: input.actorUserId,
+      payload: {
+        status: payout.status,
+        amount_minor: payout.amount_minor,
+        instruction_status: payout.instruction_status
+      }
+    },
+    client
+  );
+
+  await notifySettlementQueued(
+    {
+      userId: winner.user_id,
+      actorUserId: input.actorUserId,
+      matchRoomId: input.room.id,
+      roomCode: input.room.room_code,
+      roomTitle: input.room.title,
+      notificationType: "match_payout_queued",
+      title: "Winner payout queued",
+      body: payout.instruction_status === "ready"
+        ? `${input.room.title || input.room.room_code}: your winner payout has been queued for manual settlement.`
+        : `${input.room.title || input.room.room_code}: your winner payout is queued, but your payout instructions still need attention.`,
+      metadata: {
+        settlement_id: settlement.id,
+        payout_id: payout.id,
+        amount_minor: payout.amount_minor,
+        currency: payout.currency,
+        instruction_status: payout.instruction_status
+      }
+    },
+    client
+  );
+
+  return { settlement, payout };
+}
+
+async function reconcilePendingSettlements() {
+  const candidates = await settlementQueries.listAutoReserveCandidates();
+  for (const candidate of candidates) {
+    if (!candidate.resolved_by_user_id) continue;
+
+    const client = await dbPool.connect();
+    try {
+      await client.query("BEGIN");
+      const room = await matchRoomQueries.findByIdForUpdate(candidate.match_room_id, client);
+      const claim = await resultQueries.findClaimForUpdate(candidate.result_claim_id, client);
+      if (!room || !claim || room.status !== "settlement_pending" || claim.status !== "admin_approved") {
+        await client.query("ROLLBACK");
+        continue;
+      }
+
+      const existing = await settlementQueries.findSettlementByRoom(room.id, client);
+      if (!existing) {
+        await reserveSettlementInTransaction(
+          {
+            room,
+            approvedClaim: claim,
+            actorUserId: candidate.resolved_by_user_id
+          },
+          client
+        );
+      }
+
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      if (error instanceof AppError && error.code === "SETTLEMENT_ALREADY_RESERVED") continue;
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+}
+
 export const settlementService = {
   reserveSettlement: async (input: ReserveSettlementInput) => {
     const client = await dbPool.connect();
@@ -92,125 +365,18 @@ export const settlementService = {
         throw new AppError("Room must be settlement pending before payout reservation.", 409, "ROOM_NOT_SETTLEMENT_PENDING");
       }
 
-      const existing = await settlementQueries.findSettlementByRoom(room.id, client);
-      if (existing) throw new AppError("Settlement has already been reserved for this room.", 409, "SETTLEMENT_ALREADY_RESERVED");
-
       const claims = await resultQueries.listClaimsForRoom(room.id, client);
       const approvedClaim = claims.find((claim) => claim.status === "admin_approved");
       if (!approvedClaim) {
         throw new AppError("An admin-approved result claim is required before settlement.", 409, "APPROVED_RESULT_REQUIRED");
       }
 
-      const participants = await matchRoomQueries.listParticipants(room.id, client);
-      const fundedParticipants = approvedParticipants(participants);
-      if (fundedParticipants.length !== room.max_participants) {
-        throw new AppError("All participants must have approved funding before settlement.", 409, "ROOM_NOT_FULLY_FUNDED");
-      }
-
-      const winner = fundedParticipants.find((participant) => participant.id === approvedClaim.claimed_winner_participant_id);
-      if (!winner) throw new AppError("Approved winner is not a funded participant.", 409, "WINNER_NOT_FUNDED");
-
-      const grossPoolMinor = room.entry_amount_minor * fundedParticipants.length;
-      const commissionMinor = calculateCommission(grossPoolMinor, room.commission_bps);
-      const payoutMinor = grossPoolMinor - commissionMinor;
-
-      const settlement = await settlementQueries.createSettlement(
+      const result = await reserveSettlementInTransaction(
         {
-          matchRoomId: room.id,
-          resultClaimId: approvedClaim.id,
-          winnerParticipantId: winner.id,
-          winnerUserId: winner.user_id,
-          currency: room.currency,
-          grossPoolMinor,
-          commissionBps: room.commission_bps,
-          commissionMinor,
-          payoutMinor,
-          reservedByUserId: input.actor.id,
+          room,
+          approvedClaim,
+          actorUserId: input.actor.id,
           notes: input.notes
-        },
-        client
-      );
-
-      const payout = await settlementQueries.createPayout(
-        {
-          settlementId: settlement.id,
-          matchRoomId: room.id,
-          participantId: winner.id,
-          userId: winner.user_id,
-          currency: room.currency,
-          amountMinor: payoutMinor,
-          queuedByUserId: input.actor.id
-        },
-        client
-      );
-
-      await ledgerService.appendBalancedTransaction(
-        [
-          {
-            matchRoomId: room.id,
-            participantId: null,
-            userId: null,
-            entryType: "settlement_reserved",
-            direction: "debit",
-            accountType: "match_escrow",
-            currency: room.currency,
-            amountMinor: grossPoolMinor,
-            sourceType: "match_settlement",
-            sourceId: settlement.id,
-            createdByUserId: input.actor.id
-          },
-          {
-            matchRoomId: room.id,
-            participantId: winner.id,
-            userId: winner.user_id,
-            entryType: "settlement_reserved",
-            direction: "credit",
-            accountType: "player_receivable",
-            currency: room.currency,
-            amountMinor: payoutMinor,
-            sourceType: "match_payout",
-            sourceId: payout.id,
-            createdByUserId: input.actor.id
-          },
-          {
-            matchRoomId: room.id,
-            participantId: null,
-            userId: null,
-            entryType: "commission_reserved",
-            direction: "credit",
-            accountType: "commission_revenue",
-            currency: room.currency,
-            amountMinor: commissionMinor,
-            sourceType: "match_settlement",
-            sourceId: settlement.id,
-            createdByUserId: input.actor.id
-          }
-        ],
-        client
-      );
-      await realtimeEventService.emitMatchRoomEvent(
-        room.id,
-        {
-          eventType: "match.settlement.reserved",
-          entityType: "match_settlement",
-          entityId: settlement.id,
-          actorUserId: input.actor.id,
-          payload: {
-            payout_id: payout.id,
-            payout_minor: payout.amount_minor,
-            commission_minor: commissionMinor
-          }
-        },
-        client
-      );
-      await realtimeEventService.emitForOperators(
-        {
-          eventType: "admin.queue.settlements.changed",
-          entityType: "match_payout",
-          entityId: payout.id,
-          matchRoomId: room.id,
-          actorUserId: input.actor.id,
-          payload: { status: payout.status, amount_minor: payout.amount_minor }
         },
         client
       );
@@ -220,10 +386,10 @@ export const settlementService = {
         event: "settlement.reserved",
         actor: input.actor,
         message: "Settlement payout reserved.",
-        metadata: { match_room_id: room.id, settlement_id: settlement.id, payout_id: payout.id }
+        metadata: { match_room_id: room.id, settlement_id: result.settlement.id, payout_id: result.payout.id }
       });
 
-      return { settlement, payout };
+      return result;
     } catch (error) {
       await client.query("ROLLBACK");
       throw error;
@@ -337,6 +503,15 @@ export const settlementService = {
     const client = await dbPool.connect();
     try {
       await client.query("BEGIN");
+      await appUserQueries.upsert(
+        {
+          id: input.actor.id,
+          email: input.actor.email,
+          role: input.actor.role,
+          status: input.actor.status
+        },
+        client
+      );
       const room = await matchRoomQueries.findByIdForUpdate(input.matchRoomId, client);
       if (!room) throw new AppError("Match room was not found.", 404, "MATCH_ROOM_NOT_FOUND");
       if (["completed", "refunded"].includes(room.status)) {
@@ -348,6 +523,8 @@ export const settlementService = {
 
       const refunds = [];
       for (const participant of participants) {
+        const payoutProfile = await profileQueries.findPayoutProfileByUserId(participant.user_id, client);
+        const refundSnapshot = snapshotPayoutProfile(payoutProfile);
         const refund = await settlementQueries.createRefund(
           {
             matchRoomId: room.id,
@@ -356,7 +533,13 @@ export const settlementService = {
             currency: room.currency,
             amountMinor: room.entry_amount_minor,
             reason: input.reason,
-            queuedByUserId: input.actor.id
+            queuedByUserId: input.actor.id,
+            recipientName: refundSnapshot.recipientName,
+            bankName: refundSnapshot.bankName,
+            accountNumberMasked: refundSnapshot.accountNumberMasked,
+            bankCode: refundSnapshot.bankCode,
+            payoutNote: refundSnapshot.payoutNote,
+            instructionStatus: refundSnapshot.instructionStatus
           },
           client
         );
@@ -416,7 +599,33 @@ export const settlementService = {
             entityId: refund.id,
             matchRoomId: room.id,
             actorUserId: input.actor.id,
-            payload: { status: refund.status, amount_minor: refund.amount_minor }
+            payload: {
+              status: refund.status,
+              amount_minor: refund.amount_minor,
+              instruction_status: refund.instruction_status
+            }
+          },
+          client
+        );
+        await notifySettlementQueued(
+          {
+            userId: refund.user_id,
+            actorUserId: input.actor.id,
+            matchRoomId: room.id,
+            roomCode: room.room_code,
+            roomTitle: room.title,
+            notificationType: "match_refund_queued",
+            title: "Refund queued",
+            body: refund.instruction_status === "ready"
+              ? `${room.title || room.room_code}: your refund has been queued for manual settlement.`
+              : `${room.title || room.room_code}: your refund is queued, but your payout instructions still need attention.`,
+            metadata: {
+              refund_id: refund.id,
+              amount_minor: refund.amount_minor,
+              currency: refund.currency,
+              reason: input.reason,
+              instruction_status: refund.instruction_status
+            }
           },
           client
         );
@@ -536,7 +745,36 @@ export const settlementService = {
     }
   },
 
-  listSettlements: async (status?: SettlementStatus) => settlementQueries.listSettlements(status),
+  autoReserveApprovedSettlement: async (
+    input: { matchRoomId: string; resultClaimId: string; actorUserId: string; notes?: string },
+    client: Queryable
+  ) => {
+    const room = await matchRoomQueries.findByIdForUpdate(input.matchRoomId, client);
+    if (!room) throw new AppError("Match room was not found.", 404, "MATCH_ROOM_NOT_FOUND");
+    if (room.status !== "settlement_pending") {
+      throw new AppError("Room must be settlement pending before payout reservation.", 409, "ROOM_NOT_SETTLEMENT_PENDING");
+    }
+
+    const claim = await resultQueries.findClaimForUpdate(input.resultClaimId, client);
+    if (!claim || claim.status !== "admin_approved") {
+      throw new AppError("An admin-approved result claim is required before settlement.", 409, "APPROVED_RESULT_REQUIRED");
+    }
+
+    return reserveSettlementInTransaction(
+      {
+        room,
+        approvedClaim: claim,
+        actorUserId: input.actorUserId,
+        notes: input.notes
+      },
+      client
+    );
+  },
+
+  listSettlements: async (status?: SettlementStatus) => {
+    await reconcilePendingSettlements();
+    return settlementQueries.listSettlements(status);
+  },
   listPayouts: async (status?: PayoutStatus) => settlementQueries.listPayouts(status),
   listRefunds: async (status?: RefundStatus) => settlementQueries.listRefunds(status)
 };

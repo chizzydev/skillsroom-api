@@ -29,6 +29,16 @@ export const upsertGameAccountSchema = z.object({
   metadata: z.record(z.unknown()).optional()
 });
 
+export const upsertPayoutProfileSchema = z.object({
+  recipient_name: z.string().trim().min(2).max(120),
+  bank_name: z.string().trim().min(2).max(120),
+  account_number: z.string().trim().regex(/^\d{6,20}$/, "Account number must be 6 to 20 digits."),
+  bank_code: z.string().trim().min(2).max(40).optional(),
+  payout_note: z.string().trim().max(240).optional(),
+  currency: z.string().trim().min(3).max(8).default("NGN"),
+  metadata: z.record(z.unknown()).optional()
+});
+
 export const userIdParamsSchema = z.object({
   userId: z.string().min(1).max(160)
 });

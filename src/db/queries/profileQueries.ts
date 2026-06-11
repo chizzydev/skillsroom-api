@@ -1,5 +1,11 @@
 import { dbPool } from "../../config/db.js";
-import type { JsonRecord, PlayerProfile, UserGameAccount, UserRiskFlag } from "../../types/domain.js";
+import type {
+  JsonRecord,
+  PlayerPayoutProfile,
+  PlayerProfile,
+  UserGameAccount,
+  UserRiskFlag
+} from "../../types/domain.js";
 import type { Queryable } from "../dbTypes.js";
 
 export type PlayerTrustSummary = {
@@ -48,6 +54,18 @@ export type UpsertGameAccountInput = {
   platform: string;
   region: string;
   isPrimary: boolean;
+  metadata?: JsonRecord;
+};
+
+export type UpsertPlayerPayoutProfileInput = {
+  userId: string;
+  recipientName: string;
+  bankName: string;
+  accountNumber: string;
+  accountNumberMasked: string;
+  bankCode?: string;
+  payoutNote?: string;
+  currency: string;
   metadata?: JsonRecord;
 };
 
@@ -112,6 +130,63 @@ export const profileQueries = {
 
   findProfileByUserId: async (userId: string, db: Queryable = dbPool): Promise<PlayerProfile | null> => {
     const result = await db.query<PlayerProfile>("SELECT * FROM player_profiles WHERE user_id = $1", [userId]);
+    return result.rows[0] ?? null;
+  },
+
+  upsertPayoutProfile: async (
+    input: UpsertPlayerPayoutProfileInput,
+    db: Queryable = dbPool
+  ): Promise<PlayerPayoutProfile> => {
+    const result = await db.query<PlayerPayoutProfile>(
+      `INSERT INTO player_payout_profiles (
+         user_id,
+         recipient_name,
+         bank_name,
+         account_number,
+         account_number_masked,
+         bank_code,
+         payout_note,
+         currency,
+         metadata
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
+       ON CONFLICT (user_id) DO UPDATE
+         SET recipient_name = EXCLUDED.recipient_name,
+             bank_name = EXCLUDED.bank_name,
+             account_number = EXCLUDED.account_number,
+             account_number_masked = EXCLUDED.account_number_masked,
+             bank_code = EXCLUDED.bank_code,
+             payout_note = EXCLUDED.payout_note,
+             currency = EXCLUDED.currency,
+             metadata = EXCLUDED.metadata,
+             updated_at = NOW()
+       RETURNING *`,
+      [
+        input.userId,
+        input.recipientName,
+        input.bankName,
+        input.accountNumber,
+        input.accountNumberMasked,
+        input.bankCode ?? null,
+        input.payoutNote ?? null,
+        input.currency,
+        JSON.stringify(input.metadata ?? {})
+      ]
+    );
+
+    const row = result.rows[0];
+    if (!row) throw new Error("Player payout profile upsert failed.");
+    return row;
+  },
+
+  findPayoutProfileByUserId: async (
+    userId: string,
+    db: Queryable = dbPool
+  ): Promise<PlayerPayoutProfile | null> => {
+    const result = await db.query<PlayerPayoutProfile>(
+      "SELECT * FROM player_payout_profiles WHERE user_id = $1",
+      [userId]
+    );
     return result.rows[0] ?? null;
   },
 

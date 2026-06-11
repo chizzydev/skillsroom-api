@@ -8,6 +8,7 @@ import {
   gameAccountParamsSchema,
   reviewGameAccountSchema,
   upsertGameAccountSchema,
+  upsertPayoutProfileSchema,
   upsertProfileSchema,
   userIdParamsSchema
 } from "../validators/profileValidator.js";
@@ -33,6 +34,12 @@ profilesRouter.post(
   requireAuth,
   validateRequest({ body: upsertGameAccountSchema }),
   asyncHandler(profileController.upsertGameAccount)
+);
+profilesRouter.put(
+  "/me/payout-profile",
+  requireAuth,
+  validateRequest({ body: upsertPayoutProfileSchema }),
+  asyncHandler(profileController.upsertPayoutProfile)
 );
 profilesRouter.get(
   "/admin/game-accounts",

@@ -15,6 +15,7 @@ import { AppError } from "../utils/AppError.js";
 import { assertMatchTransition } from "./matchStateMachine.js";
 import { realtimeEventService } from "./realtimeEventService.js";
 import { securityEventService } from "./securityEventService.js";
+import { settlementService } from "./settlementService.js";
 import { tournamentService } from "./tournamentService.js";
 
 const operatorRoles = new Set(["moderator", "admin", "owner"]);
@@ -458,6 +459,14 @@ export const resultReviewService = {
             actorUserId: input.actor.id,
             resultClaimId: claim.id,
             scoreSummary: claim.score_summary ?? undefined
+          },
+          client
+        );
+        await settlementService.autoReserveApprovedSettlement(
+          {
+            matchRoomId: room.id,
+            resultClaimId: claim.id,
+            actorUserId: input.actor.id
           },
           client
         );

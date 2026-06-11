@@ -307,6 +307,20 @@ export type UserGameAccount = {
   updated_at: string;
 };
 
+export type PlayerPayoutProfile = {
+  user_id: string;
+  recipient_name: string;
+  bank_name: string;
+  account_number: string;
+  account_number_masked: string;
+  bank_code: string | null;
+  payout_note: string | null;
+  currency: string;
+  metadata: JsonRecord;
+  created_at: string;
+  updated_at: string;
+};
+
 export type UserRiskFlag = {
   id: string;
   user_id: string;
@@ -447,6 +461,12 @@ export type MatchSettlement = {
   metadata: JsonRecord;
   created_at: string;
   updated_at: string;
+  room_code?: string | null;
+  room_title?: string | null;
+  winner_username?: string | null;
+  winner_display_name?: string | null;
+  winner_primary_game_handle?: string | null;
+  winner_primary_game_external_uid?: string | null;
 };
 
 export type MatchPayout = {
@@ -463,9 +483,22 @@ export type MatchPayout = {
   completed_at: string | null;
   payout_reference: string | null;
   failure_note: string | null;
+  recipient_name: string | null;
+  bank_name: string | null;
+  account_number_masked: string | null;
+  bank_code: string | null;
+  payout_note: string | null;
+  instruction_status: "ready" | "missing";
   metadata: JsonRecord;
   created_at: string;
   updated_at: string;
+  room_code?: string | null;
+  room_title?: string | null;
+  username?: string | null;
+  display_name?: string | null;
+  primary_game_handle?: string | null;
+  primary_game_external_uid?: string | null;
+  settlement_status?: SettlementStatus | null;
 };
 
 export type MatchRefund = {
@@ -482,9 +515,21 @@ export type MatchRefund = {
   completed_at: string | null;
   refund_reference: string | null;
   failure_note: string | null;
+  recipient_name: string | null;
+  bank_name: string | null;
+  account_number_masked: string | null;
+  bank_code: string | null;
+  payout_note: string | null;
+  instruction_status: "ready" | "missing";
   metadata: JsonRecord;
   created_at: string;
   updated_at: string;
+  room_code?: string | null;
+  room_title?: string | null;
+  username?: string | null;
+  display_name?: string | null;
+  primary_game_handle?: string | null;
+  primary_game_external_uid?: string | null;
 };
 
 export type ModerationAction = {

@@ -71,6 +71,12 @@ export const settlementQueries = {
       currency: string;
       amountMinor: number;
       queuedByUserId: string;
+      recipientName?: string | null;
+      bankName?: string | null;
+      accountNumberMasked?: string | null;
+      bankCode?: string | null;
+      payoutNote?: string | null;
+      instructionStatus: "ready" | "missing";
     },
     db: Queryable
   ): Promise<MatchPayout> => {
@@ -82,9 +88,15 @@ export const settlementQueries = {
          user_id,
          currency,
          amount_minor,
-         queued_by_user_id
+         queued_by_user_id,
+         recipient_name,
+         bank_name,
+         account_number_masked,
+         bank_code,
+         payout_note,
+         instruction_status
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
        RETURNING *`,
       [
         input.settlementId,
@@ -93,7 +105,13 @@ export const settlementQueries = {
         input.userId,
         input.currency,
         input.amountMinor,
-        input.queuedByUserId
+        input.queuedByUserId,
+        input.recipientName ?? null,
+        input.bankName ?? null,
+        input.accountNumberMasked ?? null,
+        input.bankCode ?? null,
+        input.payoutNote ?? null,
+        input.instructionStatus
       ]
     );
 
@@ -178,6 +196,12 @@ export const settlementQueries = {
       amountMinor: number;
       reason: string;
       queuedByUserId: string;
+      recipientName?: string | null;
+      bankName?: string | null;
+      accountNumberMasked?: string | null;
+      bankCode?: string | null;
+      payoutNote?: string | null;
+      instructionStatus: "ready" | "missing";
     },
     db: Queryable
   ): Promise<MatchRefund> => {
@@ -189,9 +213,15 @@ export const settlementQueries = {
          currency,
          amount_minor,
          reason,
-         queued_by_user_id
+         queued_by_user_id,
+         recipient_name,
+         bank_name,
+         account_number_masked,
+         bank_code,
+         payout_note,
+         instruction_status
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
        RETURNING *`,
       [
         input.matchRoomId,
@@ -200,7 +230,13 @@ export const settlementQueries = {
         input.currency,
         input.amountMinor,
         input.reason,
-        input.queuedByUserId
+        input.queuedByUserId,
+        input.recipientName ?? null,
+        input.bankName ?? null,
+        input.accountNumberMasked ?? null,
+        input.bankCode ?? null,
+        input.payoutNote ?? null,
+        input.instructionStatus
       ]
     );
 
@@ -240,9 +276,30 @@ export const settlementQueries = {
 
   listPayouts: async (status?: PayoutStatus, db: Queryable = dbPool): Promise<MatchPayout[]> => {
     const result = await db.query<MatchPayout>(
-      `SELECT * FROM match_payouts
-       WHERE ($1::payout_status IS NULL OR status = $1)
-       ORDER BY created_at DESC
+      `SELECT
+         p.*,
+         s.status AS settlement_status,
+         r.room_code,
+         r.title AS room_title,
+         prof.username,
+         prof.display_name,
+         ga.handle AS primary_game_handle,
+         ga.external_uid AS primary_game_external_uid
+       FROM match_payouts p
+       JOIN match_rooms r ON r.id = p.match_room_id
+       LEFT JOIN match_settlements s ON s.id = p.settlement_id
+       LEFT JOIN player_profiles prof ON prof.user_id = p.user_id
+       LEFT JOIN LATERAL (
+         SELECT handle, external_uid
+         FROM user_game_accounts
+         WHERE user_id = p.user_id
+           AND is_primary = TRUE
+           AND status <> 'disabled'
+         ORDER BY created_at DESC
+         LIMIT 1
+       ) ga ON TRUE
+       WHERE ($1::payout_status IS NULL OR p.status = $1)
+       ORDER BY p.created_at DESC
        LIMIT 100`,
       [status ?? null]
     );
@@ -251,9 +308,28 @@ export const settlementQueries = {
 
   listRefunds: async (status?: RefundStatus, db: Queryable = dbPool): Promise<MatchRefund[]> => {
     const result = await db.query<MatchRefund>(
-      `SELECT * FROM match_refunds
-       WHERE ($1::refund_status IS NULL OR status = $1)
-       ORDER BY created_at DESC
+      `SELECT
+         rf.*,
+         r.room_code,
+         r.title AS room_title,
+         prof.username,
+         prof.display_name,
+         ga.handle AS primary_game_handle,
+         ga.external_uid AS primary_game_external_uid
+       FROM match_refunds rf
+       JOIN match_rooms r ON r.id = rf.match_room_id
+       LEFT JOIN player_profiles prof ON prof.user_id = rf.user_id
+       LEFT JOIN LATERAL (
+         SELECT handle, external_uid
+         FROM user_game_accounts
+         WHERE user_id = rf.user_id
+           AND is_primary = TRUE
+           AND status <> 'disabled'
+         ORDER BY created_at DESC
+         LIMIT 1
+       ) ga ON TRUE
+       WHERE ($1::refund_status IS NULL OR rf.status = $1)
+       ORDER BY rf.created_at DESC
        LIMIT 100`,
       [status ?? null]
     );
@@ -262,11 +338,86 @@ export const settlementQueries = {
 
   listSettlements: async (status?: SettlementStatus, db: Queryable = dbPool): Promise<MatchSettlement[]> => {
     const result = await db.query<MatchSettlement>(
-      `SELECT * FROM match_settlements
-       WHERE ($1::settlement_status IS NULL OR status = $1)
-       ORDER BY created_at DESC
+      `SELECT
+         s.*,
+         r.room_code,
+         r.title AS room_title,
+         prof.username AS winner_username,
+         prof.display_name AS winner_display_name,
+         ga.handle AS winner_primary_game_handle,
+         ga.external_uid AS winner_primary_game_external_uid
+       FROM match_settlements s
+       JOIN match_rooms r ON r.id = s.match_room_id
+       LEFT JOIN player_profiles prof ON prof.user_id = s.winner_user_id
+       LEFT JOIN LATERAL (
+         SELECT handle, external_uid
+         FROM user_game_accounts
+         WHERE user_id = s.winner_user_id
+           AND is_primary = TRUE
+           AND status <> 'disabled'
+         ORDER BY created_at DESC
+         LIMIT 1
+       ) ga ON TRUE
+       WHERE ($1::settlement_status IS NULL OR s.status = $1)
+       ORDER BY s.created_at DESC
        LIMIT 100`,
       [status ?? null]
+    );
+    return result.rows;
+  },
+
+  listUserPayoutHistory: async (userId: string, db: Queryable = dbPool): Promise<MatchPayout[]> => {
+    const result = await db.query<MatchPayout>(
+      `SELECT
+         p.*,
+         s.status AS settlement_status,
+         r.room_code,
+         r.title AS room_title
+       FROM match_payouts p
+       JOIN match_rooms r ON r.id = p.match_room_id
+       LEFT JOIN match_settlements s ON s.id = p.settlement_id
+       WHERE p.user_id = $1
+       ORDER BY p.created_at DESC
+       LIMIT 50`,
+      [userId]
+    );
+    return result.rows;
+  },
+
+  listUserRefundHistory: async (userId: string, db: Queryable = dbPool): Promise<MatchRefund[]> => {
+    const result = await db.query<MatchRefund>(
+      `SELECT
+         rf.*,
+         r.room_code,
+         r.title AS room_title
+       FROM match_refunds rf
+       JOIN match_rooms r ON r.id = rf.match_room_id
+       WHERE rf.user_id = $1
+       ORDER BY rf.created_at DESC
+       LIMIT 50`,
+      [userId]
+    );
+    return result.rows;
+  },
+
+  listAutoReserveCandidates: async (
+    db: Queryable = dbPool
+  ): Promise<Array<{ match_room_id: string; result_claim_id: string; resolved_by_user_id: string | null }>> => {
+    const result = await db.query<{ match_room_id: string; result_claim_id: string; resolved_by_user_id: string | null }>(
+      `SELECT
+         r.id AS match_room_id,
+         c.id AS result_claim_id,
+         c.resolved_by_user_id
+       FROM match_rooms r
+       JOIN match_result_claims c
+         ON c.match_room_id = r.id
+        AND c.status = 'admin_approved'
+       LEFT JOIN match_settlements s
+         ON s.match_room_id = r.id
+       WHERE r.status = 'settlement_pending'
+         AND s.id IS NULL
+       ORDER BY COALESCE(c.resolved_at, c.updated_at, c.created_at) ASC
+       LIMIT 25`
     );
     return result.rows;
   }

@@ -46,6 +46,21 @@ export const profileController = {
     res.status(201).json(ok({ game_account: account }));
   },
 
+  upsertPayoutProfile: async (req: Request, res: Response) => {
+    const payoutProfile = await profileService.upsertPayoutProfile({
+      actor: requireUser(req),
+      recipientName: req.body.recipient_name,
+      bankName: req.body.bank_name,
+      accountNumber: req.body.account_number,
+      bankCode: req.body.bank_code,
+      payoutNote: req.body.payout_note,
+      currency: req.body.currency,
+      metadata: req.body.metadata
+    });
+
+    res.json(ok({ payout_profile: payoutProfile }));
+  },
+
   adminShow: async (req: Request, res: Response) => {
     const userId = req.params.userId;
     if (typeof userId !== "string") {
