@@ -20,6 +20,7 @@ import type {
   SettlementStatus
 } from "../types/domain.js";
 import { AppError } from "../utils/AppError.js";
+import { logger } from "../utils/logger.js";
 import { assertMatchTransition, listAllowedMatchTransitions } from "./matchStateMachine.js";
 import { ledgerService } from "./ledgerService.js";
 import { realtimeEventService } from "./realtimeEventService.js";
@@ -512,8 +513,15 @@ export const settlementService = {
 
   completePayout: async (input: CompletePayoutInput) => {
     const client = await dbPool.connect();
+    let stage = "starting payout completion";
+    let committed = false;
+    let updatedPayout: Awaited<ReturnType<typeof settlementQueries.updatePayoutStatus>> | null = null;
+    let updatedSettlement: Awaited<ReturnType<typeof settlementQueries.updateSettlementStatus>> | null = null;
+    let room: MatchRoom | null = null;
+    let payoutMatchRoomId: string | null = null;
     try {
       await client.query("BEGIN");
+      stage = "syncing operator account";
       await appUserQueries.upsert(
         {
           id: input.actor.id,
@@ -523,16 +531,21 @@ export const settlementService = {
         },
         client
       );
+      stage = "locking payout";
       const payout = await settlementQueries.findPayoutForUpdate(input.payoutId, client);
       if (!payout) throw new AppError("Payout was not found.", 404, "PAYOUT_NOT_FOUND");
       if (payout.status !== "queued") throw new AppError("Only queued payouts can be completed.", 409, "PAYOUT_NOT_COMPLETABLE");
+      payoutMatchRoomId = payout.match_room_id;
 
+      stage = "locking settlement";
       const settlement = await settlementQueries.findSettlementForUpdate(payout.settlement_id, client);
       if (!settlement) throw new AppError("Settlement was not found.", 404, "SETTLEMENT_NOT_FOUND");
-      const room = await matchRoomQueries.findByIdForUpdate(payout.match_room_id, client);
+      stage = "locking match room";
+      room = await matchRoomQueries.findByIdForUpdate(payout.match_room_id, client);
       if (!room) throw new AppError("Match room was not found.", 404, "MATCH_ROOM_NOT_FOUND");
 
-      const updatedPayout = await settlementQueries.updatePayoutStatus(
+      stage = "marking payout completed";
+      updatedPayout = await settlementQueries.updatePayoutStatus(
         payout.id,
         "completed",
         input.actor.id,
@@ -540,8 +553,10 @@ export const settlementService = {
         input.completionProofUrl,
         client
       );
-      const updatedSettlement = await settlementQueries.updateSettlementStatus(settlement.id, "completed", input.actor.id, client);
+      stage = "marking settlement completed";
+      updatedSettlement = await settlementQueries.updateSettlementStatus(settlement.id, "completed", input.actor.id, client);
 
+      stage = "writing payout ledger transaction";
       await ledgerService.appendBalancedTransaction(
         [
           {
@@ -574,51 +589,72 @@ export const settlementService = {
         client
       );
 
+      stage = "closing match room";
       await transitionRoomIfAllowed(room, "completed", input.actor.id, "manual_payout_completed", {
         settlement_id: settlement.id,
         payout_id: payout.id
       }, client);
-      await realtimeEventService.emitMatchRoomEvent(
-        room.id,
-        {
-          eventType: "match.payout.completed",
-          entityType: "match_payout",
-          entityId: updatedPayout.id,
-          actorUserId: input.actor.id,
-          payload: {
-            status: updatedPayout.status,
-            amount_minor: updatedPayout.amount_minor
-          }
-        },
-        client
-      );
-      await realtimeEventService.emitForOperators(
-        {
-          eventType: "admin.queue.settlements.changed",
-          entityType: "match_payout",
-          entityId: updatedPayout.id,
-          matchRoomId: room.id,
-          actorUserId: input.actor.id,
-          payload: { status: updatedPayout.status, amount_minor: updatedPayout.amount_minor }
-        },
-        client
-      );
 
+      stage = "committing payout completion";
       await client.query("COMMIT");
+      committed = true;
+    } catch (error) {
+      if (!committed) {
+        await client.query("ROLLBACK");
+      }
+      if (error instanceof AppError || (error && typeof error === "object" && "code" in error)) {
+        throw error;
+      }
+      throw new AppError(`Payout completion failed while ${stage}.`, 500, "PAYOUT_COMPLETION_FAILED");
+    } finally {
+      client.release();
+    }
+
+    if (!updatedPayout || !updatedSettlement || !room) {
+      throw new AppError("Payout completion did not produce a final settlement state.", 500, "PAYOUT_COMPLETION_INCOMPLETE");
+    }
+
+    try {
+      await realtimeEventService.emitMatchRoomEvent(room.id, {
+        eventType: "match.payout.completed",
+        entityType: "match_payout",
+        entityId: updatedPayout.id,
+        actorUserId: input.actor.id,
+        payload: {
+          status: updatedPayout.status,
+          amount_minor: updatedPayout.amount_minor
+        }
+      });
+      await realtimeEventService.emitForOperators({
+        eventType: "admin.queue.settlements.changed",
+        entityType: "match_payout",
+        entityId: updatedPayout.id,
+        matchRoomId: room.id,
+        actorUserId: input.actor.id,
+        payload: { status: updatedPayout.status, amount_minor: updatedPayout.amount_minor }
+      });
+    } catch (error) {
+      logger.warn(
+        { err: error, payoutId: updatedPayout.id, settlementId: updatedSettlement.id, matchRoomId: room.id, actorUserId: input.actor.id },
+        "Payout completion realtime emit failed after commit"
+      );
+    }
+
+    try {
       await securityEventService.record({
         event: "payout.completed",
         actor: input.actor,
         message: "Manual payout completed.",
-        metadata: { match_room_id: room.id, payout_id: payout.id }
+        metadata: { match_room_id: room.id, payout_id: updatedPayout.id }
       });
-
-      return { settlement: updatedSettlement, payout: updatedPayout };
     } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
+      logger.warn(
+        { err: error, payoutId: updatedPayout.id, settlementId: updatedSettlement.id, matchRoomId: room.id, actorUserId: input.actor.id },
+        "Payout completion security event record failed after commit"
+      );
     }
+
+    return { settlement: updatedSettlement, payout: updatedPayout };
   },
 
   reserveRefunds: async (input: ReserveRefundsInput) => {
@@ -772,8 +808,13 @@ export const settlementService = {
 
   completeRefund: async (input: CompleteRefundInput) => {
     const client = await dbPool.connect();
+    let stage = "starting refund completion";
+    let committed = false;
+    let updatedRefund: Awaited<ReturnType<typeof settlementQueries.updateRefundStatus>> | null = null;
+    let room: MatchRoom | null = null;
     try {
       await client.query("BEGIN");
+      stage = "syncing operator account";
       await appUserQueries.upsert(
         {
           id: input.actor.id,
@@ -783,13 +824,16 @@ export const settlementService = {
         },
         client
       );
+      stage = "locking refund";
       const refund = await settlementQueries.findRefundForUpdate(input.refundId, client);
       if (!refund) throw new AppError("Refund was not found.", 404, "REFUND_NOT_FOUND");
       if (refund.status !== "queued") throw new AppError("Only queued refunds can be completed.", 409, "REFUND_NOT_COMPLETABLE");
-      const room = await matchRoomQueries.findByIdForUpdate(refund.match_room_id, client);
+      stage = "locking match room";
+      room = await matchRoomQueries.findByIdForUpdate(refund.match_room_id, client);
       if (!room) throw new AppError("Match room was not found.", 404, "MATCH_ROOM_NOT_FOUND");
 
-      const updatedRefund = await settlementQueries.updateRefundStatus(
+      stage = "marking refund completed";
+      updatedRefund = await settlementQueries.updateRefundStatus(
         refund.id,
         "completed",
         input.actor.id,
@@ -797,8 +841,10 @@ export const settlementService = {
         input.completionProofUrl,
         client
       );
+      stage = "marking participant refunded";
       await fundingQueries.updateParticipantFundingStatus(refund.participant_id, "refunded", client);
 
+      stage = "writing refund ledger transaction";
       await ledgerService.appendBalancedTransaction(
         [
           {
@@ -831,50 +877,71 @@ export const settlementService = {
         client
       );
 
+      stage = "marking room refunded";
       await transitionRoomIfAllowed(room, "refunded", input.actor.id, "manual_refund_completed", {
         refund_id: refund.id
       }, client);
-      await realtimeEventService.emitMatchRoomEvent(
-        room.id,
-        {
-          eventType: "match.refund.completed",
-          entityType: "match_refund",
-          entityId: updatedRefund.id,
-          actorUserId: input.actor.id,
-          payload: {
-            status: updatedRefund.status,
-            amount_minor: updatedRefund.amount_minor
-          }
-        },
-        client
-      );
-      await realtimeEventService.emitForOperators(
-        {
-          eventType: "admin.queue.refunds.changed",
-          entityType: "match_refund",
-          entityId: updatedRefund.id,
-          matchRoomId: room.id,
-          actorUserId: input.actor.id,
-          payload: { status: updatedRefund.status, amount_minor: updatedRefund.amount_minor }
-        },
-        client
-      );
 
+      stage = "committing refund completion";
       await client.query("COMMIT");
+      committed = true;
+    } catch (error) {
+      if (!committed) {
+        await client.query("ROLLBACK");
+      }
+      if (error instanceof AppError || (error && typeof error === "object" && "code" in error)) {
+        throw error;
+      }
+      throw new AppError(`Refund completion failed while ${stage}.`, 500, "REFUND_COMPLETION_FAILED");
+    } finally {
+      client.release();
+    }
+
+    if (!updatedRefund || !room) {
+      throw new AppError("Refund completion did not produce a final settlement state.", 500, "REFUND_COMPLETION_INCOMPLETE");
+    }
+
+    try {
+      await realtimeEventService.emitMatchRoomEvent(room.id, {
+        eventType: "match.refund.completed",
+        entityType: "match_refund",
+        entityId: updatedRefund.id,
+        actorUserId: input.actor.id,
+        payload: {
+          status: updatedRefund.status,
+          amount_minor: updatedRefund.amount_minor
+        }
+      });
+      await realtimeEventService.emitForOperators({
+        eventType: "admin.queue.refunds.changed",
+        entityType: "match_refund",
+        entityId: updatedRefund.id,
+        matchRoomId: room.id,
+        actorUserId: input.actor.id,
+        payload: { status: updatedRefund.status, amount_minor: updatedRefund.amount_minor }
+      });
+    } catch (error) {
+      logger.warn(
+        { err: error, refundId: updatedRefund.id, matchRoomId: room.id, actorUserId: input.actor.id },
+        "Refund completion realtime emit failed after commit"
+      );
+    }
+
+    try {
       await securityEventService.record({
         event: "refund.completed",
         actor: input.actor,
         message: "Manual refund completed.",
-        metadata: { match_room_id: room.id, refund_id: refund.id }
+        metadata: { match_room_id: room.id, refund_id: updatedRefund.id }
       });
-
-      return updatedRefund;
     } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
+      logger.warn(
+        { err: error, refundId: updatedRefund.id, matchRoomId: room.id, actorUserId: input.actor.id },
+        "Refund completion security event record failed after commit"
+      );
     }
+
+    return updatedRefund;
   },
 
   updatePayoutInstructions: async (
