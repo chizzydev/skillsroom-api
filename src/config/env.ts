@@ -6,6 +6,7 @@ const envSchema = z.object({
   PORT: z.coerce.number().int().positive().default(4100),
   API_BASE_URL: z.string().url().default("http://localhost:4100"),
   WEB_APP_ORIGIN: z.string().url().default("http://localhost:3100"),
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(0).default(1),
   DATABASE_URL: z
     .string()
     .min(1)
