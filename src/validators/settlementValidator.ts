@@ -10,8 +10,15 @@ export const reserveSettlementSchema = z.object({
 });
 
 export const completePayoutSchema = z.object({
-  payout_reference: z.string().trim().min(3).max(160).optional(),
+  payout_reference: z.string().trim().min(1).max(160).optional(),
   completion_proof_url: proofUriSchema
+}).superRefine((value, ctx) => {
+  if (value.completion_proof_url) return;
+  ctx.addIssue({
+    code: z.ZodIssueCode.custom,
+    path: ["completion_proof_url"],
+    message: "Provide a payout proof file or fallback link."
+  });
 });
 
 export const reserveRefundsSchema = z.object({
@@ -20,8 +27,15 @@ export const reserveRefundsSchema = z.object({
 });
 
 export const completeRefundSchema = z.object({
-  refund_reference: z.string().trim().min(3).max(160).optional(),
+  refund_reference: z.string().trim().min(1).max(160).optional(),
   completion_proof_url: proofUriSchema
+}).superRefine((value, ctx) => {
+  if (value.completion_proof_url) return;
+  ctx.addIssue({
+    code: z.ZodIssueCode.custom,
+    path: ["completion_proof_url"],
+    message: "Provide a refund proof file or fallback link."
+  });
 });
 
 const instructionEditorSchema = z.object({

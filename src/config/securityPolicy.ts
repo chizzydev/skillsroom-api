@@ -14,6 +14,6 @@ export const securityPolicy = {
   adminActions: {
     mutationWindowMinutes: 5,
     maxMutationsPerAdmin: 60,
-    sensitiveStepUpWindowMinutes: 10
+    sensitiveStepUpWindowMinutes: 60
   }
 } as const;

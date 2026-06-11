@@ -3,6 +3,7 @@ import { settlementService } from "../services/settlementService.js";
 import type { PayoutStatus, RefundStatus, SettlementStatus } from "../types/domain.js";
 import { AppError } from "../utils/AppError.js";
 import { ok } from "../utils/apiResponse.js";
+import { logger } from "../utils/logger.js";
 
 function requireUser(req: Request) {
   if (!req.authUser) throw new AppError("Authentication is required.", 401, "AUTH_REQUIRED");
@@ -28,13 +29,30 @@ export const settlementController = {
   },
 
   completePayout: async (req: Request, res: Response) => {
-    const result = await settlementService.completePayout({
-      payoutId: requiredParam(req.params.id, "id"),
-      actor: requireUser(req),
-      payoutReference: req.body.payout_reference,
-      completionProofUrl: req.body.completion_proof_url
-    });
-    res.json(ok(result));
+    const payoutId = requiredParam(req.params.id, "id");
+    const actor = requireUser(req);
+    try {
+      const result = await settlementService.completePayout({
+        payoutId,
+        actor,
+        payoutReference: req.body.payout_reference,
+        completionProofUrl: req.body.completion_proof_url
+      });
+      res.json(ok(result));
+    } catch (error) {
+      logger.warn(
+        {
+          err: error,
+          requestId: req.requestId,
+          payoutId,
+          actorUserId: actor.id,
+          hasCompletionProofUrl: Boolean(req.body.completion_proof_url),
+          hasPayoutReference: Boolean(req.body.payout_reference)
+        },
+        "Manual payout completion failed"
+      );
+      throw error;
+    }
   },
 
   updatePayoutInstructions: async (req: Request, res: Response) => {
@@ -61,13 +79,30 @@ export const settlementController = {
   },
 
   completeRefund: async (req: Request, res: Response) => {
-    const refund = await settlementService.completeRefund({
-      refundId: requiredParam(req.params.id, "id"),
-      actor: requireUser(req),
-      refundReference: req.body.refund_reference,
-      completionProofUrl: req.body.completion_proof_url
-    });
-    res.json(ok({ refund }));
+    const refundId = requiredParam(req.params.id, "id");
+    const actor = requireUser(req);
+    try {
+      const refund = await settlementService.completeRefund({
+        refundId,
+        actor,
+        refundReference: req.body.refund_reference,
+        completionProofUrl: req.body.completion_proof_url
+      });
+      res.json(ok({ refund }));
+    } catch (error) {
+      logger.warn(
+        {
+          err: error,
+          requestId: req.requestId,
+          refundId,
+          actorUserId: actor.id,
+          hasCompletionProofUrl: Boolean(req.body.completion_proof_url),
+          hasRefundReference: Boolean(req.body.refund_reference)
+        },
+        "Manual refund completion failed"
+      );
+      throw error;
+    }
   },
 
   updateRefundInstructions: async (req: Request, res: Response) => {
