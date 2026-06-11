@@ -38,7 +38,7 @@ export const matchRoomQueries = {
   ): Promise<Array<MatchRoom & { participant_count: number }>> => {
     const visibleStatuses = status
       ? [status]
-      : ["open", "awaiting_funding", "funding_review", "funded", "active", "under_review", "disputed"];
+      : ["open", "awaiting_funding", "funding_review", "funded", "active", "under_review", "disputed", "settlement_pending", "completed"];
     const result = await db.query<MatchRoom & { participant_count: number }>(
       `SELECT
          mr.*,
