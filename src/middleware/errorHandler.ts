@@ -37,6 +37,14 @@ function normalizeUnexpectedError(error: unknown) {
     );
   }
 
+  if (pgError?.code === "42703" || pgError?.code === "42P01" || pgError?.code === "42883") {
+    return new AppError(
+      "Settlement data is out of sync with the current deploy. Refresh the page and verify the latest migration is live.",
+      500,
+      "SETTLEMENT_SCHEMA_OUT_OF_SYNC"
+    );
+  }
+
   return new AppError("Something went wrong.", 500, "INTERNAL_SERVER_ERROR");
 }
 

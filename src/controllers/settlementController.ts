@@ -120,17 +120,32 @@ export const settlementController = {
   },
 
   settlements: async (req: Request, res: Response) => {
-    const settlements = await settlementService.listSettlements(req.query.status as SettlementStatus | undefined);
-    res.json(ok({ settlements }));
+    try {
+      const settlements = await settlementService.listSettlements(req.query.status as SettlementStatus | undefined);
+      res.json(ok({ settlements }));
+    } catch (error) {
+      logger.warn({ err: error, requestId: req.requestId, status: req.query.status }, "Settlement queue load failed");
+      throw error;
+    }
   },
 
   payouts: async (req: Request, res: Response) => {
-    const payouts = await settlementService.listPayouts(req.query.status as PayoutStatus | undefined);
-    res.json(ok({ payouts }));
+    try {
+      const payouts = await settlementService.listPayouts(req.query.status as PayoutStatus | undefined);
+      res.json(ok({ payouts }));
+    } catch (error) {
+      logger.warn({ err: error, requestId: req.requestId, status: req.query.status }, "Payout queue load failed");
+      throw error;
+    }
   },
 
   refunds: async (req: Request, res: Response) => {
-    const refunds = await settlementService.listRefunds(req.query.status as RefundStatus | undefined);
-    res.json(ok({ refunds }));
+    try {
+      const refunds = await settlementService.listRefunds(req.query.status as RefundStatus | undefined);
+      res.json(ok({ refunds }));
+    } catch (error) {
+      logger.warn({ err: error, requestId: req.requestId, status: req.query.status }, "Refund queue load failed");
+      throw error;
+    }
   }
 };
