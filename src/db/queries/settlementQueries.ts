@@ -154,11 +154,11 @@ export const settlementQueries = {
   ): Promise<MatchPayout> => {
     const result = await db.query<MatchPayout>(
       `UPDATE match_payouts
-       SET status = $2,
-           completed_by_user_id = CASE WHEN $2 = 'completed' THEN $3 ELSE completed_by_user_id END,
-           completed_at = CASE WHEN $2 = 'completed' THEN NOW() ELSE completed_at END,
-           payout_reference = COALESCE($4, payout_reference),
-           completion_proof_url = COALESCE($5, completion_proof_url),
+       SET status = $2::payout_status,
+           completed_by_user_id = CASE WHEN $2::payout_status = 'completed'::payout_status THEN $3::uuid ELSE completed_by_user_id END,
+           completed_at = CASE WHEN $2::payout_status = 'completed'::payout_status THEN NOW() ELSE completed_at END,
+           payout_reference = COALESCE($4::text, payout_reference),
+           completion_proof_url = COALESCE($5::text, completion_proof_url),
            updated_at = NOW()
        WHERE id = $1
        RETURNING *`,
@@ -218,9 +218,9 @@ export const settlementQueries = {
   ): Promise<MatchSettlement> => {
     const result = await db.query<MatchSettlement>(
       `UPDATE match_settlements
-       SET status = $2,
-           completed_by_user_id = CASE WHEN $2 = 'completed' THEN $3 ELSE completed_by_user_id END,
-           completed_at = CASE WHEN $2 = 'completed' THEN NOW() ELSE completed_at END,
+       SET status = $2::settlement_status,
+           completed_by_user_id = CASE WHEN $2::settlement_status = 'completed'::settlement_status THEN $3::uuid ELSE completed_by_user_id END,
+           completed_at = CASE WHEN $2::settlement_status = 'completed'::settlement_status THEN NOW() ELSE completed_at END,
            updated_at = NOW()
        WHERE id = $1
        RETURNING *`,
@@ -308,11 +308,11 @@ export const settlementQueries = {
   ): Promise<MatchRefund> => {
     const result = await db.query<MatchRefund>(
       `UPDATE match_refunds
-       SET status = $2,
-           completed_by_user_id = CASE WHEN $2 = 'completed' THEN $3 ELSE completed_by_user_id END,
-           completed_at = CASE WHEN $2 = 'completed' THEN NOW() ELSE completed_at END,
-           refund_reference = COALESCE($4, refund_reference),
-           completion_proof_url = COALESCE($5, completion_proof_url),
+       SET status = $2::refund_status,
+           completed_by_user_id = CASE WHEN $2::refund_status = 'completed'::refund_status THEN $3::uuid ELSE completed_by_user_id END,
+           completed_at = CASE WHEN $2::refund_status = 'completed'::refund_status THEN NOW() ELSE completed_at END,
+           refund_reference = COALESCE($4::text, refund_reference),
+           completion_proof_url = COALESCE($5::text, completion_proof_url),
            updated_at = NOW()
        WHERE id = $1
        RETURNING *`,
