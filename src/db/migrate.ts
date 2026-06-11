@@ -1,11 +1,27 @@
 import { createHash } from "node:crypto";
-import { readdir, readFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { access, readdir, readFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dbPool } from "../config/db.js";
 import { logger } from "../utils/logger.js";
 
-const migrationsDir = join(dirname(fileURLToPath(import.meta.url)), "migrations");
+const compiledMigrationsDir = join(dirname(fileURLToPath(import.meta.url)), "migrations");
+const fallbackMigrationsDir = resolve(process.cwd(), "src", "db", "migrations");
+
+async function resolveMigrationsDir() {
+  for (const candidate of [compiledMigrationsDir, fallbackMigrationsDir]) {
+    try {
+      await access(candidate);
+      return candidate;
+    } catch {
+      continue;
+    }
+  }
+
+  throw new Error(
+    `Migration directory not found. Checked: ${compiledMigrationsDir}, ${fallbackMigrationsDir}`
+  );
+}
 
 function normalizedSql(file: string, sql: string) {
   if (file === "019_realtime_events.sql") {
@@ -42,6 +58,7 @@ async function appliedMigrations() {
 }
 
 export async function runMigrations() {
+  const migrationsDir = await resolveMigrationsDir();
   await ensureMigrationTable();
   const applied = await appliedMigrations();
   const files = (await readdir(migrationsDir))
