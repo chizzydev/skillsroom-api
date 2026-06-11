@@ -101,6 +101,38 @@ function findActorParticipantOrThrow(participants: MatchParticipant[], actor: Au
   return participant;
 }
 
+async function ensureParticipantUsersExist(
+  participants: MatchParticipant[],
+  actor: AuthenticatedUser,
+  client: Queryable
+) {
+  const knownUserIds = new Set<string>();
+
+  await appUserQueries.upsert(
+    {
+      id: actor.id,
+      email: actor.email,
+      role: actor.role,
+      status: actor.status
+    },
+    client
+  );
+  knownUserIds.add(actor.id);
+
+  for (const participant of participants) {
+    if (participant.participant_status !== "joined" || knownUserIds.has(participant.user_id)) continue;
+    await appUserQueries.upsert(
+      {
+        id: participant.user_id,
+        role: "player",
+        status: "active"
+      },
+      client
+    );
+    knownUserIds.add(participant.user_id);
+  }
+}
+
 function normalizeEvidenceItems(evidence: EvidenceInput[], options?: { allowEmpty?: boolean }) {
   if (!evidence.length) {
     if (options?.allowEmpty) return [];
@@ -140,21 +172,13 @@ export const resultReviewService = {
     const client = await dbPool.connect();
     try {
       await client.query("BEGIN");
-      await appUserQueries.upsert(
-        {
-          id: input.actor.id,
-          email: input.actor.email,
-          role: input.actor.role,
-          status: input.actor.status
-        },
-        client
-      );
 
       let room = await matchRoomQueries.findByIdForUpdate(input.matchRoomId, client);
       if (!room) throw new AppError("Match room was not found.", 404, "MATCH_ROOM_NOT_FOUND");
       assertResultRoomStatus(room.status);
 
       const participants = await matchRoomQueries.listParticipants(room.id, client);
+      await ensureParticipantUsersExist(participants, input.actor, client);
       const claimant = findActorParticipantOrThrow(participants, input.actor);
       const winner = findParticipantOrThrow(participants, input.claimedWinnerParticipantId);
       const evidence = normalizeEvidenceItems(input.evidence);
