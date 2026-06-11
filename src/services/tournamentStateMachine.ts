@@ -11,9 +11,10 @@ const allowedTransitions: Record<TournamentStatus, TournamentStatus[]> = {
   awaiting_results: ["under_review", "disputed", "settlement_pending", "voided"],
   under_review: ["in_progress", "disputed", "settlement_pending", "voided"],
   disputed: ["under_review", "settlement_pending", "cancelled", "voided"],
-  settlement_pending: ["completed", "cancelled", "voided"],
+  settlement_pending: ["completed", "refunded", "cancelled", "voided"],
   completed: [],
   cancelled: [],
+  refunded: [],
   voided: []
 };
 

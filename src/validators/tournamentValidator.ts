@@ -167,8 +167,25 @@ export const submitTournamentContributionSchema = z.object({
   amount_minor: z.coerce.number().int().min(0).max(1_000_000_000),
   external_reference: z.string().trim().min(2).max(160).optional(),
   proof_url: proofUriSchema.optional(),
+  payout_recipient_name: z.string().trim().min(2).max(120).optional(),
+  payout_bank_name: z.string().trim().min(2).max(120).optional(),
+  payout_account_number: z.string().trim().regex(/^\d{6,20}$/, "Account number must be 6 to 20 digits.").optional(),
+  payout_bank_code: z.string().trim().min(2).max(40).optional(),
+  payout_note: z.string().trim().max(240).optional(),
   notes: z.string().trim().min(2).max(500).optional(),
   metadata: z.record(z.unknown()).optional()
+}).superRefine((value, ctx) => {
+  if (value.source !== "participant_entries") return;
+
+  if (!value.payout_recipient_name) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["payout_recipient_name"], message: "Payout recipient name is required for participant entry funding." });
+  }
+  if (!value.payout_bank_name) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["payout_bank_name"], message: "Payout bank is required for participant entry funding." });
+  }
+  if (!value.payout_account_number) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["payout_account_number"], message: "Payout account number is required for participant entry funding." });
+  }
 });
 
 export const listTournamentContributionsQuerySchema = z.object({

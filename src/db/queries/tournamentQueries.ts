@@ -512,6 +512,12 @@ export const tournamentQueries = {
       amountMinor: number;
       externalReference?: string;
       proofUrl?: string;
+      payoutRecipientName?: string;
+      payoutBankName?: string;
+      payoutAccountNumber?: string;
+      payoutAccountNumberMasked?: string;
+      payoutBankCode?: string;
+      payoutNote?: string;
       notes?: string;
       metadata?: JsonRecord;
     },
@@ -528,10 +534,16 @@ export const tournamentQueries = {
          amount_minor,
          external_reference,
          proof_url,
+         payout_recipient_name,
+         payout_bank_name,
+         payout_account_number,
+         payout_account_number_masked,
+         payout_bank_code,
+         payout_note,
          notes,
          metadata
        )
-       VALUES ($1, $2, 'submitted', $3, $4, $5, $6, $7, $8, $9, $10::jsonb)
+       VALUES ($1, $2, 'submitted', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb)
        RETURNING *`,
       [
         input.tournamentId,
@@ -542,6 +554,12 @@ export const tournamentQueries = {
         input.amountMinor,
         input.externalReference ?? null,
         input.proofUrl ?? null,
+        input.payoutRecipientName ?? null,
+        input.payoutBankName ?? null,
+        input.payoutAccountNumber ?? null,
+        input.payoutAccountNumberMasked ?? null,
+        input.payoutBankCode ?? null,
+        input.payoutNote ?? null,
         input.notes ?? null,
         JSON.stringify(input.metadata ?? {})
       ]
@@ -638,6 +656,25 @@ export const tournamentQueries = {
       [tournamentId]
     );
     return result.rows;
+  },
+
+  findLatestApprovedEntryContributionForUpdate: async (
+    input: { tournamentId: string; entryId: string; userId?: string | null },
+    db: Queryable
+  ): Promise<TournamentPrizeContribution | null> => {
+    const result = await db.query<TournamentPrizeContribution>(
+      `SELECT *
+       FROM tournament_prize_contributions
+       WHERE tournament_id = $1
+         AND tournament_entry_id = $2
+         AND status = 'approved'
+         AND ($3::text IS NULL OR contributor_user_id = $3::text)
+       ORDER BY reviewed_at DESC NULLS LAST, created_at DESC
+       LIMIT 1
+       FOR UPDATE`,
+      [input.tournamentId, input.entryId, input.userId ?? null]
+    );
+    return result.rows[0] ?? null;
   },
 
   listPrizeAllocationsForUpdate: async (
@@ -1376,6 +1413,35 @@ export const tournamentQueries = {
     return result.rows[0] ?? null;
   },
 
+  findTournamentSettlementByIdForUpdate: async (settlementId: string, db: Queryable): Promise<TournamentSettlement | null> => {
+    const result = await db.query<TournamentSettlement>(
+      "SELECT * FROM tournament_settlements WHERE id = $1 FOR UPDATE",
+      [settlementId]
+    );
+    return result.rows[0] ?? null;
+  },
+
+  updateTournamentSettlementStatus: async (
+    settlementId: string,
+    status: TournamentSettlement["status"],
+    actorUserId: string,
+    db: Queryable
+  ): Promise<TournamentSettlement> => {
+    const result = await db.query<TournamentSettlement>(
+      `UPDATE tournament_settlements
+       SET status = $2::tournament_settlement_status,
+           completed_by_user_id = CASE WHEN $2::tournament_settlement_status = 'completed'::tournament_settlement_status THEN $3::text ELSE completed_by_user_id END,
+           completed_at = CASE WHEN $2::tournament_settlement_status = 'completed'::tournament_settlement_status THEN NOW() ELSE completed_at END,
+           updated_at = NOW()
+       WHERE id = $1
+       RETURNING *`,
+      [settlementId, status, actorUserId]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament settlement status update failed.");
+    return row;
+  },
+
   createTournamentSettlement: async (
     input: {
       tournamentId: string;
@@ -1424,15 +1490,23 @@ export const tournamentQueries = {
       currency: string;
       amountMinor: number;
       queuedByUserId: string;
+      recipientName?: string | null;
+      bankName?: string | null;
+      accountNumber?: string | null;
+      accountNumberMasked?: string | null;
+      bankCode?: string | null;
+      payoutNote?: string | null;
+      instructionStatus: "ready" | "missing";
       metadata?: JsonRecord;
     },
     db: Queryable
   ): Promise<TournamentPayout> => {
     const result = await db.query<TournamentPayout>(
       `INSERT INTO tournament_payouts (
-         settlement_id, tournament_id, prize_allocation_id, entry_id, user_id, currency, amount_minor, queued_by_user_id, metadata
+         settlement_id, tournament_id, prize_allocation_id, entry_id, user_id, currency, amount_minor, queued_by_user_id,
+         recipient_name, bank_name, account_number, account_number_masked, bank_code, payout_note, instruction_status, metadata
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::jsonb)
        RETURNING *`,
       [
         input.settlementId,
@@ -1443,6 +1517,13 @@ export const tournamentQueries = {
         input.currency,
         input.amountMinor,
         input.queuedByUserId,
+        input.recipientName ?? null,
+        input.bankName ?? null,
+        input.accountNumber ?? null,
+        input.accountNumberMasked ?? null,
+        input.bankCode ?? null,
+        input.payoutNote ?? null,
+        input.instructionStatus,
         JSON.stringify(input.metadata ?? {})
       ]
     );
@@ -1461,15 +1542,23 @@ export const tournamentQueries = {
       amountMinor: number;
       reason: string;
       queuedByUserId: string;
+      recipientName?: string | null;
+      bankName?: string | null;
+      accountNumber?: string | null;
+      accountNumberMasked?: string | null;
+      bankCode?: string | null;
+      payoutNote?: string | null;
+      instructionStatus: "ready" | "missing";
       metadata?: JsonRecord;
     },
     db: Queryable
   ): Promise<TournamentRefund> => {
     const result = await db.query<TournamentRefund>(
       `INSERT INTO tournament_refunds (
-         tournament_id, contribution_id, entry_id, user_id, currency, amount_minor, reason, queued_by_user_id, metadata
+         tournament_id, contribution_id, entry_id, user_id, currency, amount_minor, reason, queued_by_user_id,
+         recipient_name, bank_name, account_number, account_number_masked, bank_code, payout_note, instruction_status, metadata
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::jsonb)
        RETURNING *`,
       [
         input.tournamentId,
@@ -1480,12 +1569,283 @@ export const tournamentQueries = {
         input.amountMinor,
         input.reason,
         input.queuedByUserId,
+        input.recipientName ?? null,
+        input.bankName ?? null,
+        input.accountNumber ?? null,
+        input.accountNumberMasked ?? null,
+        input.bankCode ?? null,
+        input.payoutNote ?? null,
+        input.instructionStatus,
         JSON.stringify(input.metadata ?? {})
       ]
     );
     const row = result.rows[0];
     if (!row) throw new Error("Tournament refund creation failed.");
     return row;
+  },
+
+  findTournamentPayoutForUpdate: async (payoutId: string, db: Queryable): Promise<TournamentPayout | null> => {
+    const result = await db.query<TournamentPayout>(
+      "SELECT * FROM tournament_payouts WHERE id = $1 FOR UPDATE",
+      [payoutId]
+    );
+    return result.rows[0] ?? null;
+  },
+
+  updateTournamentPayoutStatus: async (
+    payoutId: string,
+    status: TournamentPayout["status"],
+    actorUserId: string,
+    payoutReference: string | undefined,
+    completionProofUrl: string | undefined,
+    db: Queryable
+  ): Promise<TournamentPayout> => {
+    const result = await db.query<TournamentPayout>(
+      `UPDATE tournament_payouts
+       SET status = $2::tournament_payout_status,
+           completed_by_user_id = CASE WHEN $2::tournament_payout_status = 'completed'::tournament_payout_status THEN $3::text ELSE completed_by_user_id END,
+           completed_at = CASE WHEN $2::tournament_payout_status = 'completed'::tournament_payout_status THEN NOW() ELSE completed_at END,
+           payout_reference = COALESCE($4::text, payout_reference),
+           completion_proof_url = COALESCE($5::text, completion_proof_url),
+           updated_at = NOW()
+       WHERE id = $1
+       RETURNING *`,
+      [payoutId, status, actorUserId, payoutReference ?? null, completionProofUrl ?? null]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament payout status update failed.");
+    return row;
+  },
+
+  updateTournamentPayoutInstructions: async (
+    input: {
+      payoutId: string;
+      recipientName: string;
+      bankName: string;
+      accountNumber: string;
+      accountNumberMasked: string;
+      bankCode?: string | null;
+      payoutNote?: string | null;
+    },
+    db: Queryable
+  ): Promise<TournamentPayout> => {
+    const result = await db.query<TournamentPayout>(
+      `UPDATE tournament_payouts
+       SET recipient_name = $2,
+           bank_name = $3,
+           account_number = $4,
+           account_number_masked = $5,
+           bank_code = $6,
+           payout_note = $7,
+           instruction_status = 'ready',
+           updated_at = NOW()
+       WHERE id = $1
+       RETURNING *`,
+      [
+        input.payoutId,
+        input.recipientName,
+        input.bankName,
+        input.accountNumber,
+        input.accountNumberMasked,
+        input.bankCode ?? null,
+        input.payoutNote ?? null
+      ]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament payout instruction update failed.");
+    return row;
+  },
+
+  listTournamentPayouts: async (
+    status?: TournamentPayout["status"],
+    db: Queryable = dbPool
+  ): Promise<Array<TournamentPayout & {
+    tournament_title?: string | null;
+    entry_display_name?: string | null;
+    username?: string | null;
+    display_name?: string | null;
+    primary_game_handle?: string | null;
+    primary_game_external_uid?: string | null;
+    settlement_status?: TournamentSettlement["status"] | null;
+  }>> => {
+    const result = await db.query<
+      TournamentPayout & {
+        tournament_title?: string | null;
+        entry_display_name?: string | null;
+        username?: string | null;
+        display_name?: string | null;
+        primary_game_handle?: string | null;
+        primary_game_external_uid?: string | null;
+        settlement_status?: TournamentSettlement["status"] | null;
+      }
+    >(
+      `SELECT
+         tp.*,
+         ts.status AS settlement_status,
+         t.title AS tournament_title,
+         te.display_name AS entry_display_name,
+         prof.username,
+         prof.display_name,
+         ga.handle AS primary_game_handle,
+         ga.external_uid AS primary_game_external_uid
+       FROM tournament_payouts tp
+       JOIN tournaments t ON t.id = tp.tournament_id
+       LEFT JOIN tournament_settlements ts ON ts.id = tp.settlement_id
+       LEFT JOIN tournament_entries te ON te.id = tp.entry_id
+       LEFT JOIN player_profiles prof ON prof.user_id = tp.user_id
+       LEFT JOIN LATERAL (
+         SELECT handle, external_uid
+         FROM user_game_accounts
+         WHERE user_id = tp.user_id
+           AND is_primary = TRUE
+           AND status <> 'disabled'
+         ORDER BY created_at DESC
+         LIMIT 1
+       ) ga ON TRUE
+       WHERE ($1::tournament_payout_status IS NULL OR tp.status = $1)
+       ORDER BY tp.created_at DESC
+       LIMIT 100`,
+      [status ?? null]
+    );
+    return result.rows;
+  },
+
+  findTournamentRefundForUpdate: async (refundId: string, db: Queryable): Promise<TournamentRefund | null> => {
+    const result = await db.query<TournamentRefund>(
+      "SELECT * FROM tournament_refunds WHERE id = $1 FOR UPDATE",
+      [refundId]
+    );
+    return result.rows[0] ?? null;
+  },
+
+  updateTournamentRefundStatus: async (
+    refundId: string,
+    status: TournamentRefund["status"],
+    actorUserId: string,
+    refundReference: string | undefined,
+    completionProofUrl: string | undefined,
+    db: Queryable
+  ): Promise<TournamentRefund> => {
+    const result = await db.query<TournamentRefund>(
+      `UPDATE tournament_refunds
+       SET status = $2::tournament_refund_status,
+           completed_by_user_id = CASE WHEN $2::tournament_refund_status = 'completed'::tournament_refund_status THEN $3::text ELSE completed_by_user_id END,
+           completed_at = CASE WHEN $2::tournament_refund_status = 'completed'::tournament_refund_status THEN NOW() ELSE completed_at END,
+           refund_reference = COALESCE($4::text, refund_reference),
+           completion_proof_url = COALESCE($5::text, completion_proof_url),
+           updated_at = NOW()
+       WHERE id = $1
+       RETURNING *`,
+      [refundId, status, actorUserId, refundReference ?? null, completionProofUrl ?? null]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament refund status update failed.");
+    return row;
+  },
+
+  updateTournamentRefundInstructions: async (
+    input: {
+      refundId: string;
+      recipientName: string;
+      bankName: string;
+      accountNumber: string;
+      accountNumberMasked: string;
+      bankCode?: string | null;
+      payoutNote?: string | null;
+    },
+    db: Queryable
+  ): Promise<TournamentRefund> => {
+    const result = await db.query<TournamentRefund>(
+      `UPDATE tournament_refunds
+       SET recipient_name = $2,
+           bank_name = $3,
+           account_number = $4,
+           account_number_masked = $5,
+           bank_code = $6,
+           payout_note = $7,
+           instruction_status = 'ready',
+           updated_at = NOW()
+       WHERE id = $1
+       RETURNING *`,
+      [
+        input.refundId,
+        input.recipientName,
+        input.bankName,
+        input.accountNumber,
+        input.accountNumberMasked,
+        input.bankCode ?? null,
+        input.payoutNote ?? null
+      ]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Tournament refund instruction update failed.");
+    return row;
+  },
+
+  listTournamentRefunds: async (
+    status?: TournamentRefund["status"],
+    db: Queryable = dbPool
+  ): Promise<Array<TournamentRefund & {
+    tournament_title?: string | null;
+    entry_display_name?: string | null;
+    username?: string | null;
+    display_name?: string | null;
+    primary_game_handle?: string | null;
+    primary_game_external_uid?: string | null;
+  }>> => {
+    const result = await db.query<
+      TournamentRefund & {
+        tournament_title?: string | null;
+        entry_display_name?: string | null;
+        username?: string | null;
+        display_name?: string | null;
+        primary_game_handle?: string | null;
+        primary_game_external_uid?: string | null;
+      }
+    >(
+      `SELECT
+         tr.*,
+         t.title AS tournament_title,
+         te.display_name AS entry_display_name,
+         prof.username,
+         prof.display_name,
+         ga.handle AS primary_game_handle,
+         ga.external_uid AS primary_game_external_uid
+       FROM tournament_refunds tr
+       JOIN tournaments t ON t.id = tr.tournament_id
+       LEFT JOIN tournament_entries te ON te.id = tr.entry_id
+       LEFT JOIN player_profiles prof ON prof.user_id = tr.user_id
+       LEFT JOIN LATERAL (
+         SELECT handle, external_uid
+         FROM user_game_accounts
+         WHERE user_id = tr.user_id
+           AND is_primary = TRUE
+           AND status <> 'disabled'
+         ORDER BY created_at DESC
+         LIMIT 1
+       ) ga ON TRUE
+       WHERE ($1::tournament_refund_status IS NULL OR tr.status = $1)
+       ORDER BY tr.created_at DESC
+       LIMIT 100`,
+      [status ?? null]
+    );
+    return result.rows;
+  },
+
+  listTournamentSettlements: async (
+    status?: TournamentSettlement["status"],
+    db: Queryable = dbPool
+  ): Promise<Array<TournamentSettlement & { tournament_title?: string | null }>> => {
+    const result = await db.query<TournamentSettlement & { tournament_title?: string | null }>(
+      `SELECT ts.*, t.title AS tournament_title
+       FROM tournament_settlements ts
+       JOIN tournaments t ON t.id = ts.tournament_id
+       WHERE ($1::tournament_settlement_status IS NULL OR ts.status = $1)
+       ORDER BY ts.created_at DESC
+       LIMIT 100`,
+      [status ?? null]
+    );
+    return result.rows;
   },
 
   assignEntryToMatchSide: async (

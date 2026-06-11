@@ -81,3 +81,15 @@ export const payoutQueueQuerySchema = z.object({
 export const refundQueueQuerySchema = z.object({
   status: z.enum(["queued", "completed", "failed", "cancelled"]).optional()
 });
+
+export const tournamentSettlementQueueQuerySchema = z.object({
+  status: z.enum(["payout_pending", "completed", "cancelled"]).optional()
+});
+
+export const tournamentPayoutQueueQuerySchema = z.object({
+  status: z.enum(["queued", "completed", "failed", "cancelled"]).optional()
+});
+
+export const tournamentRefundQueueQuerySchema = z.object({
+  status: z.enum(["queued", "completed", "failed", "cancelled"]).optional()
+});

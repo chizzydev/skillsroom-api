@@ -21,13 +21,17 @@ import type {
   MatchRoom,
   MatchRoomStatus,
   TournamentEntry,
+  Tournament,
   TournamentHostRole,
   MatchParticipant,
   TournamentContributionStatus,
   TournamentPrizeContribution,
   TournamentPayout,
+  TournamentPayoutStatus,
   TournamentRefund,
+  TournamentRefundStatus,
   TournamentSettlement,
+  TournamentSettlementStatus,
   TournamentPrizeSource,
   TournamentFormat,
   TournamentScoringMode,
@@ -41,10 +45,12 @@ import type {
   TournamentResultReviewDecision,
   TournamentSideResult,
   TournamentStatus,
-  UserNotification
+  UserNotification,
+  PlayerPayoutProfile
 } from "../types/domain.js";
 import { AppError } from "../utils/AppError.js";
 import { isProfileComplete, normalizeUsername } from "../utils/identity.js";
+import { logger } from "../utils/logger.js";
 import { assertTournamentTransition } from "./tournamentStateMachine.js";
 import { assertMatchTransition } from "./matchStateMachine.js";
 import { ledgerService } from "./ledgerService.js";
@@ -128,6 +134,11 @@ type SubmitContributionInput = {
   amountMinor: number;
   externalReference?: string;
   proofUrl?: string;
+  payoutRecipientName?: string;
+  payoutBankName?: string;
+  payoutAccountNumber?: string;
+  payoutBankCode?: string;
+  payoutNote?: string;
   notes?: string;
   metadata?: JsonRecord;
 };
@@ -205,6 +216,29 @@ type ReserveTournamentRefundsInput = {
   tournamentId: string;
   actor: AuthenticatedUser;
   reason: string;
+};
+
+type CompleteTournamentPayoutInput = {
+  payoutId: string;
+  actor: AuthenticatedUser;
+  payoutReference?: string;
+  completionProofUrl: string;
+};
+
+type CompleteTournamentRefundInput = {
+  refundId: string;
+  actor: AuthenticatedUser;
+  refundReference?: string;
+  completionProofUrl: string;
+};
+
+type UpdateTournamentInstructionInput = {
+  recipientName?: string;
+  bankName?: string;
+  accountNumber?: string;
+  bankCode?: string;
+  payoutNote?: string;
+  useFallback?: boolean;
 };
 
 type GrantTournamentHostInput = {
@@ -3699,6 +3733,168 @@ function calculateTournamentCommission(grossPoolMinor: number, commissionBps: nu
   return Math.floor((grossPoolMinor * commissionBps) / 10_000);
 }
 
+type TournamentInstructionSnapshot = {
+  recipientName: string | null;
+  bankName: string | null;
+  accountNumber: string | null;
+  accountNumberMasked: string | null;
+  bankCode: string | null;
+  payoutNote: string | null;
+  instructionStatus: "ready" | "missing";
+};
+
+type DatabaseLikeError = Error & {
+  code?: string;
+  constraint?: string;
+  detail?: string;
+};
+
+function tournamentSettlementStageError(code: string, stage: string, error: unknown) {
+  const dbError = error as DatabaseLikeError | null;
+  const suffix = dbError?.code ? ` (${dbError.code})` : "";
+  return new AppError(`${code} failed while ${stage}${suffix}.`, 500, code);
+}
+
+function maskTournamentAccountNumber(accountNumber: string) {
+  const digits = accountNumber.replace(/\s+/g, "");
+  if (digits.length <= 4) return digits;
+  return `${"*".repeat(Math.max(0, digits.length - 4))}${digits.slice(-4)}`;
+}
+
+function snapshotTournamentPayoutProfile(profile: PlayerPayoutProfile | null | undefined): TournamentInstructionSnapshot {
+  if (!profile) {
+    return {
+      recipientName: null,
+      bankName: null,
+      accountNumber: null,
+      accountNumberMasked: null,
+      bankCode: null,
+      payoutNote: null,
+      instructionStatus: "missing"
+    };
+  }
+
+  return {
+    recipientName: profile.recipient_name,
+    bankName: profile.bank_name,
+    accountNumber: profile.account_number,
+    accountNumberMasked: profile.account_number_masked,
+    bankCode: profile.bank_code,
+    payoutNote: profile.payout_note,
+    instructionStatus: "ready"
+  };
+}
+
+function snapshotTournamentContributionInstructions(
+  contribution: TournamentPrizeContribution | null | undefined
+): TournamentInstructionSnapshot {
+  if (!contribution?.payout_recipient_name || !contribution.payout_bank_name || !contribution.payout_account_number) {
+    return {
+      recipientName: null,
+      bankName: null,
+      accountNumber: null,
+      accountNumberMasked: null,
+      bankCode: null,
+      payoutNote: null,
+      instructionStatus: "missing"
+    };
+  }
+
+  return {
+    recipientName: contribution.payout_recipient_name,
+    bankName: contribution.payout_bank_name,
+    accountNumber: contribution.payout_account_number,
+    accountNumberMasked: contribution.payout_account_number_masked ?? null,
+    bankCode: contribution.payout_bank_code ?? null,
+    payoutNote: contribution.payout_note ?? null,
+    instructionStatus: "ready"
+  };
+}
+
+function snapshotTournamentManualInstructions(
+  input: Required<Pick<UpdateTournamentInstructionInput, "recipientName" | "bankName" | "accountNumber">> &
+    Pick<UpdateTournamentInstructionInput, "bankCode" | "payoutNote">
+): TournamentInstructionSnapshot {
+  const accountNumber = input.accountNumber.replace(/\s+/g, "");
+  return {
+    recipientName: input.recipientName.trim(),
+    bankName: input.bankName.trim(),
+    accountNumber,
+    accountNumberMasked: maskTournamentAccountNumber(accountNumber),
+    bankCode: input.bankCode?.trim() || null,
+    payoutNote: input.payoutNote?.trim() || null,
+    instructionStatus: "ready"
+  };
+}
+
+async function resolveTournamentPayoutInstructions(
+  input: {
+    tournamentId: string;
+    entryId?: string | null;
+    userId: string;
+  },
+  client: Queryable
+): Promise<TournamentInstructionSnapshot> {
+  if (input.entryId) {
+    const latestApprovedContribution = await tournamentQueries.findLatestApprovedEntryContributionForUpdate(
+      { tournamentId: input.tournamentId, entryId: input.entryId, userId: input.userId },
+      client
+    );
+    const contributionSnapshot = snapshotTournamentContributionInstructions(latestApprovedContribution);
+    if (contributionSnapshot.instructionStatus === "ready") {
+      return contributionSnapshot;
+    }
+  }
+
+  const payoutProfile = await profileQueries.findPayoutProfileByUserId(input.userId, client);
+  return snapshotTournamentPayoutProfile(payoutProfile);
+}
+
+async function resolveUpdatedTournamentInstructions(
+  input: {
+    tournamentId: string;
+    entryId?: string | null;
+    userId: string;
+    update: UpdateTournamentInstructionInput;
+  },
+  client: Queryable
+): Promise<TournamentInstructionSnapshot> {
+  if (input.update.useFallback) {
+    const snapshot = await resolveTournamentPayoutInstructions(
+      {
+        tournamentId: input.tournamentId,
+        entryId: input.entryId,
+        userId: input.userId
+      },
+      client
+    );
+    if (snapshot.instructionStatus !== "ready") {
+      throw new AppError(
+        "No saved tournament payout instructions were found on the latest approved entry contribution or player payout profile.",
+        409,
+        "TOURNAMENT_PAYOUT_INSTRUCTIONS_NOT_FOUND"
+      );
+    }
+    return snapshot;
+  }
+
+  if (!input.update.recipientName || !input.update.bankName || !input.update.accountNumber) {
+    throw new AppError(
+      "Recipient name, bank name, and account number are required when saving tournament payout instructions.",
+      400,
+      "TOURNAMENT_PAYOUT_INSTRUCTIONS_INCOMPLETE"
+    );
+  }
+
+  return snapshotTournamentManualInstructions({
+    recipientName: input.update.recipientName,
+    bankName: input.update.bankName,
+    accountNumber: input.update.accountNumber,
+    bankCode: input.update.bankCode,
+    payoutNote: input.update.payoutNote
+  });
+}
+
 function prizeSplits(mode: TournamentPrizeDistributionMode) {
   if (mode === "top_2_split") return [0.7, 0.3];
   if (mode === "top_3_split") return [0.6, 0.3, 0.1];
@@ -4407,6 +4603,12 @@ export const tournamentService = {
           amountMinor: input.amountMinor,
           externalReference: input.externalReference,
           proofUrl: input.proofUrl,
+          payoutRecipientName: input.payoutRecipientName,
+          payoutBankName: input.payoutBankName,
+          payoutAccountNumber: input.payoutAccountNumber,
+          payoutAccountNumberMasked: input.payoutAccountNumber ? maskTournamentAccountNumber(input.payoutAccountNumber) : undefined,
+          payoutBankCode: input.payoutBankCode,
+          payoutNote: input.payoutNote,
           notes: input.notes,
           metadata: input.metadata
         },
@@ -5444,6 +5646,14 @@ export const tournamentService = {
 
       const payouts: TournamentPayout[] = [];
       for (const allocation of payableAllocations) {
+        const instructionSnapshot = await resolveTournamentPayoutInstructions(
+          {
+            tournamentId: tournament.id,
+            entryId: allocation.entry_id,
+            userId: allocation.entry_captain_user_id!
+          },
+          client
+        );
         const payout = await tournamentQueries.createTournamentPayout(
           {
             settlementId: settlement.id,
@@ -5454,6 +5664,13 @@ export const tournamentService = {
             currency: allocation.currency,
             amountMinor: allocation.amount_minor,
             queuedByUserId: input.actor.id,
+            recipientName: instructionSnapshot.recipientName,
+            bankName: instructionSnapshot.bankName,
+            accountNumber: instructionSnapshot.accountNumber,
+            accountNumberMasked: instructionSnapshot.accountNumberMasked,
+            bankCode: instructionSnapshot.bankCode,
+            payoutNote: instructionSnapshot.payoutNote,
+            instructionStatus: instructionSnapshot.instructionStatus,
             metadata: { rank: allocation.rank }
           },
           client
@@ -5477,7 +5694,8 @@ export const tournamentService = {
               payout_id: payout.id,
               prize_allocation_id: allocation.id,
               amount_minor: payout.amount_minor,
-              currency: payout.currency
+              currency: payout.currency,
+              instruction_status: payout.instruction_status
             }
           },
           client
@@ -5596,6 +5814,18 @@ export const tournamentService = {
       }
       const refunds: TournamentRefund[] = [];
       for (const contribution of contributions) {
+        const contributionSnapshot = snapshotTournamentContributionInstructions(contribution);
+        const instructionSnapshot =
+          contributionSnapshot.instructionStatus === "ready"
+            ? contributionSnapshot
+            : await resolveTournamentPayoutInstructions(
+                {
+                  tournamentId: tournament.id,
+                  entryId: contribution.tournament_entry_id,
+                  userId: contribution.contributor_user_id!
+                },
+                client
+              );
         const refund = await tournamentQueries.createTournamentRefund(
           {
             tournamentId: tournament.id,
@@ -5606,6 +5836,13 @@ export const tournamentService = {
             amountMinor: contribution.amount_minor,
             reason: input.reason,
             queuedByUserId: input.actor.id,
+            recipientName: instructionSnapshot.recipientName,
+            bankName: instructionSnapshot.bankName,
+            accountNumber: instructionSnapshot.accountNumber,
+            accountNumberMasked: instructionSnapshot.accountNumberMasked,
+            bankCode: instructionSnapshot.bankCode,
+            payoutNote: instructionSnapshot.payoutNote,
+            instructionStatus: instructionSnapshot.instructionStatus,
             metadata: { source: contribution.source }
           },
           client
@@ -5625,7 +5862,8 @@ export const tournamentService = {
               contribution_id: contribution.id,
               amount_minor: refund.amount_minor,
               currency: refund.currency,
-              reason: input.reason
+              reason: input.reason,
+              instruction_status: refund.instruction_status
             }
           },
           client
@@ -5705,6 +5943,506 @@ export const tournamentService = {
       client.release();
     }
   },
+
+  completePayout: async (input: CompleteTournamentPayoutInput): Promise<{ settlement: TournamentSettlement; payout: TournamentPayout }> => {
+    if (!isOperator(input.actor)) {
+      throw new AppError("Only operators can complete tournament payouts.", 403, "TOURNAMENT_PAYOUT_FORBIDDEN");
+    }
+
+    const client = await dbPool.connect();
+    let stage = "starting tournament payout completion";
+    let committed = false;
+    let updatedPayout: TournamentPayout | null = null;
+    let updatedSettlement: TournamentSettlement | null = null;
+    let tournament: Tournament | null = null;
+    try {
+      await client.query("BEGIN");
+      stage = "syncing operator account";
+      await appUserQueries.upsert(
+        { id: input.actor.id, email: input.actor.email, role: input.actor.role, status: input.actor.status },
+        client
+      );
+
+      stage = "locking payout";
+      const payout = await tournamentQueries.findTournamentPayoutForUpdate(input.payoutId, client);
+      if (!payout) throw new AppError("Tournament payout was not found.", 404, "TOURNAMENT_PAYOUT_NOT_FOUND");
+      if (payout.status !== "queued") {
+        throw new AppError("Only queued tournament payouts can be completed.", 409, "TOURNAMENT_PAYOUT_NOT_COMPLETABLE");
+      }
+
+      stage = "locking settlement";
+      const settlement = await tournamentQueries.findTournamentSettlementByIdForUpdate(payout.settlement_id, client);
+      if (!settlement) throw new AppError("Tournament settlement was not found.", 404, "TOURNAMENT_SETTLEMENT_NOT_FOUND");
+
+      stage = "locking tournament";
+      tournament = await tournamentQueries.findByIdForUpdate(payout.tournament_id, client);
+      if (!tournament) throw new AppError("Tournament was not found.", 404, "TOURNAMENT_NOT_FOUND");
+
+      stage = "marking payout completed";
+      updatedPayout = await tournamentQueries.updateTournamentPayoutStatus(
+        payout.id,
+        "completed",
+        input.actor.id,
+        input.payoutReference,
+        input.completionProofUrl,
+        client
+      );
+
+      if (payout.prize_allocation_id) {
+        stage = "marking prize allocation paid";
+        await tournamentQueries.updatePrizeAllocationStatus(
+          {
+            id: payout.prize_allocation_id,
+            status: "paid",
+            actorUserId: input.actor.id,
+            externalReference: input.payoutReference,
+            metadata: { tournament_payout_id: payout.id, completion_proof_url: input.completionProofUrl }
+          },
+          client
+        );
+      }
+
+      stage = "writing payout ledger transaction";
+      await ledgerService.appendBalancedTransaction(
+        [
+          {
+            matchRoomId: null,
+            participantId: null,
+            userId: payout.user_id,
+            entryType: "manual_payout_completed",
+            direction: "debit",
+            accountType: "player_receivable",
+            currency: payout.currency,
+            amountMinor: payout.amount_minor,
+            sourceType: "tournament_payout",
+            sourceId: payout.id,
+            createdByUserId: input.actor.id
+          },
+          {
+            matchRoomId: null,
+            participantId: null,
+            userId: payout.user_id,
+            entryType: "manual_payout_completed",
+            direction: "credit",
+            accountType: "platform_cash",
+            currency: payout.currency,
+            amountMinor: payout.amount_minor,
+            sourceType: "tournament_payout",
+            sourceId: payout.id,
+            createdByUserId: input.actor.id
+          }
+        ],
+        client
+      );
+
+      stage = "checking remaining queued payouts";
+      const remainingQueuedResult = await client.query<{ count: string }>(
+        `SELECT COUNT(*)::text AS count
+         FROM tournament_payouts
+         WHERE settlement_id = $1
+           AND status = 'queued'`,
+        [settlement.id]
+      );
+      const remainingQueued = Number.parseInt(remainingQueuedResult.rows[0]?.count ?? "0", 10);
+
+      if (remainingQueued === 0) {
+        stage = "marking settlement completed";
+        updatedSettlement = await tournamentQueries.updateTournamentSettlementStatus(
+          settlement.id,
+          "completed",
+          input.actor.id,
+          client
+        );
+
+        if (tournament.status !== "completed") {
+          stage = "closing tournament";
+          await tournamentQueries.updateStatus(tournament.id, "completed", client);
+          await tournamentQueries.createStateEvent(
+            {
+              tournamentId: tournament.id,
+              fromStatus: tournament.status,
+              toStatus: "completed",
+              actorUserId: input.actor.id,
+              reason: "tournament_payouts_completed",
+              metadata: { settlement_id: settlement.id, payout_id: payout.id }
+            },
+            client
+          );
+          tournament.status = "completed";
+        }
+      } else {
+        updatedSettlement = settlement;
+      }
+
+      stage = "committing tournament payout completion";
+      await client.query("COMMIT");
+      committed = true;
+    } catch (error) {
+      if (!committed) {
+        await client.query("ROLLBACK");
+      }
+      if (error instanceof AppError) throw error;
+      throw tournamentSettlementStageError("TOURNAMENT_PAYOUT_COMPLETION_FAILED", stage, error);
+    } finally {
+      client.release();
+    }
+
+    if (!updatedPayout || !updatedSettlement || !tournament) {
+      throw new AppError("Tournament payout completion did not produce a final settlement state.", 500, "TOURNAMENT_PAYOUT_COMPLETION_INCOMPLETE");
+    }
+
+    try {
+      await realtimeEventService.emitTournamentEvent(tournament.id, {
+        eventType: "tournament.payout.completed",
+        entityType: "tournament_payout",
+        entityId: updatedPayout.id,
+        actorUserId: input.actor.id,
+        payload: {
+          status: updatedPayout.status,
+          amount_minor: updatedPayout.amount_minor,
+          settlement_status: updatedSettlement.status
+        }
+      });
+      await realtimeEventService.emitForOperators({
+        eventType: "admin.queue.tournament_settlements.changed",
+        entityType: "tournament_payout",
+        entityId: updatedPayout.id,
+        tournamentId: tournament.id,
+        actorUserId: input.actor.id,
+        payload: {
+          status: updatedPayout.status,
+          amount_minor: updatedPayout.amount_minor,
+          settlement_status: updatedSettlement.status
+        }
+      });
+    } catch (error) {
+      logger.warn(
+        { err: error, payoutId: updatedPayout.id, settlementId: updatedSettlement.id, tournamentId: tournament.id, actorUserId: input.actor.id },
+        "Tournament payout completion realtime emit failed after commit"
+      );
+    }
+
+    try {
+      await securityEventService.record({
+        event: "tournament.payout_completed",
+        actor: input.actor,
+        message: "Tournament payout completed.",
+        metadata: { tournament_id: tournament.id, settlement_id: updatedSettlement.id, payout_id: updatedPayout.id }
+      });
+    } catch (error) {
+      logger.warn(
+        { err: error, payoutId: updatedPayout.id, settlementId: updatedSettlement.id, tournamentId: tournament.id, actorUserId: input.actor.id },
+        "Tournament payout completion security event record failed after commit"
+      );
+    }
+
+    return { settlement: updatedSettlement, payout: updatedPayout };
+  },
+
+  updatePayoutInstructions: async (
+    input: UpdateTournamentInstructionInput & { payoutId: string; actor: AuthenticatedUser }
+  ): Promise<TournamentPayout> => {
+    if (!isOperator(input.actor)) {
+      throw new AppError("Only operators can update tournament payout instructions.", 403, "TOURNAMENT_PAYOUT_FORBIDDEN");
+    }
+
+    const client = await dbPool.connect();
+    try {
+      await client.query("BEGIN");
+      await appUserQueries.upsert(
+        { id: input.actor.id, email: input.actor.email, role: input.actor.role, status: input.actor.status },
+        client
+      );
+
+      const payout = await tournamentQueries.findTournamentPayoutForUpdate(input.payoutId, client);
+      if (!payout) throw new AppError("Tournament payout was not found.", 404, "TOURNAMENT_PAYOUT_NOT_FOUND");
+
+      const snapshot = await resolveUpdatedTournamentInstructions(
+        {
+          tournamentId: payout.tournament_id,
+          entryId: payout.entry_id,
+          userId: payout.user_id,
+          update: input
+        },
+        client
+      );
+
+      const updatedPayout = await tournamentQueries.updateTournamentPayoutInstructions(
+        {
+          payoutId: payout.id,
+          recipientName: snapshot.recipientName!,
+          bankName: snapshot.bankName!,
+          accountNumber: snapshot.accountNumber!,
+          accountNumberMasked: snapshot.accountNumberMasked!,
+          bankCode: snapshot.bankCode,
+          payoutNote: snapshot.payoutNote
+        },
+        client
+      );
+
+      await client.query("COMMIT");
+
+      await realtimeEventService.emitForOperators({
+        eventType: "admin.queue.tournament_settlements.changed",
+        entityType: "tournament_payout",
+        entityId: updatedPayout.id,
+        tournamentId: updatedPayout.tournament_id,
+        actorUserId: input.actor.id,
+        payload: { status: updatedPayout.status, instruction_status: updatedPayout.instruction_status }
+      });
+
+      return updatedPayout;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  },
+
+  completeRefund: async (input: CompleteTournamentRefundInput): Promise<{ refund: TournamentRefund }> => {
+    if (!isOperator(input.actor)) {
+      throw new AppError("Only operators can complete tournament refunds.", 403, "TOURNAMENT_REFUND_FORBIDDEN");
+    }
+
+    const client = await dbPool.connect();
+    let stage = "starting tournament refund completion";
+    let committed = false;
+    let updatedRefund: TournamentRefund | null = null;
+    let tournament: Tournament | null = null;
+    try {
+      await client.query("BEGIN");
+      stage = "syncing operator account";
+      await appUserQueries.upsert(
+        { id: input.actor.id, email: input.actor.email, role: input.actor.role, status: input.actor.status },
+        client
+      );
+
+      stage = "locking refund";
+      const refund = await tournamentQueries.findTournamentRefundForUpdate(input.refundId, client);
+      if (!refund) throw new AppError("Tournament refund was not found.", 404, "TOURNAMENT_REFUND_NOT_FOUND");
+      if (refund.status !== "queued") {
+        throw new AppError("Only queued tournament refunds can be completed.", 409, "TOURNAMENT_REFUND_NOT_COMPLETABLE");
+      }
+
+      stage = "locking tournament";
+      tournament = await tournamentQueries.findByIdForUpdate(refund.tournament_id, client);
+      if (!tournament) throw new AppError("Tournament was not found.", 404, "TOURNAMENT_NOT_FOUND");
+
+      stage = "marking refund completed";
+      updatedRefund = await tournamentQueries.updateTournamentRefundStatus(
+        refund.id,
+        "completed",
+        input.actor.id,
+        input.refundReference,
+        input.completionProofUrl,
+        client
+      );
+
+      if (refund.contribution_id) {
+        stage = "marking contribution refunded";
+        await tournamentQueries.updatePrizeContributionStatus(
+          {
+            id: refund.contribution_id,
+            status: "refunded",
+            reviewedByUserId: input.actor.id,
+            notes: "Refund completed from tournament settlement ops."
+          },
+          client
+        );
+      }
+
+      if (refund.entry_id) {
+        stage = "marking entry funding refunded";
+        await tournamentQueries.updateEntryFundingStatus(refund.entry_id, "refunded", client);
+      }
+
+      stage = "writing refund ledger transaction";
+      await ledgerService.appendBalancedTransaction(
+        [
+          {
+            matchRoomId: null,
+            participantId: null,
+            userId: refund.user_id,
+            entryType: "manual_refund_completed",
+            direction: "debit",
+            accountType: "refund_liability",
+            currency: refund.currency,
+            amountMinor: refund.amount_minor,
+            sourceType: "tournament_refund",
+            sourceId: refund.id,
+            createdByUserId: input.actor.id
+          },
+          {
+            matchRoomId: null,
+            participantId: null,
+            userId: refund.user_id,
+            entryType: "manual_refund_completed",
+            direction: "credit",
+            accountType: "platform_cash",
+            currency: refund.currency,
+            amountMinor: refund.amount_minor,
+            sourceType: "tournament_refund",
+            sourceId: refund.id,
+            createdByUserId: input.actor.id
+          }
+        ],
+        client
+      );
+
+      stage = "checking remaining queued refunds";
+      const remainingQueuedResult = await client.query<{ count: string }>(
+        `SELECT COUNT(*)::text AS count
+         FROM tournament_refunds
+         WHERE tournament_id = $1
+           AND status = 'queued'`,
+        [refund.tournament_id]
+      );
+      const remainingQueued = Number.parseInt(remainingQueuedResult.rows[0]?.count ?? "0", 10);
+      if (remainingQueued === 0 && tournament.status !== "refunded") {
+        stage = "closing refunded tournament";
+        await tournamentQueries.updateStatus(tournament.id, "refunded", client);
+        await tournamentQueries.createStateEvent(
+          {
+            tournamentId: tournament.id,
+            fromStatus: tournament.status,
+            toStatus: "refunded",
+            actorUserId: input.actor.id,
+            reason: "tournament_refunds_completed",
+            metadata: { refund_id: refund.id }
+          },
+          client
+        );
+        tournament.status = "refunded";
+      }
+
+      stage = "committing tournament refund completion";
+      await client.query("COMMIT");
+      committed = true;
+    } catch (error) {
+      if (!committed) {
+        await client.query("ROLLBACK");
+      }
+      if (error instanceof AppError) throw error;
+      throw tournamentSettlementStageError("TOURNAMENT_REFUND_COMPLETION_FAILED", stage, error);
+    } finally {
+      client.release();
+    }
+
+    if (!updatedRefund || !tournament) {
+      throw new AppError("Tournament refund completion did not produce a final refund state.", 500, "TOURNAMENT_REFUND_COMPLETION_INCOMPLETE");
+    }
+
+    try {
+      await realtimeEventService.emitTournamentEvent(tournament.id, {
+        eventType: "tournament.refund.completed",
+        entityType: "tournament_refund",
+        entityId: updatedRefund.id,
+        actorUserId: input.actor.id,
+        payload: {
+          status: updatedRefund.status,
+          amount_minor: updatedRefund.amount_minor
+        }
+      });
+      await realtimeEventService.emitForOperators({
+        eventType: "admin.queue.tournament_refunds.changed",
+        entityType: "tournament_refund",
+        entityId: updatedRefund.id,
+        tournamentId: tournament.id,
+        actorUserId: input.actor.id,
+        payload: {
+          status: updatedRefund.status,
+          amount_minor: updatedRefund.amount_minor
+        }
+      });
+    } catch (error) {
+      logger.warn(
+        { err: error, refundId: updatedRefund.id, tournamentId: tournament.id, actorUserId: input.actor.id },
+        "Tournament refund completion realtime emit failed after commit"
+      );
+    }
+
+    try {
+      await securityEventService.record({
+        event: "tournament.refund_completed",
+        actor: input.actor,
+        message: "Tournament refund completed.",
+        metadata: { tournament_id: tournament.id, refund_id: updatedRefund.id }
+      });
+    } catch (error) {
+      logger.warn(
+        { err: error, refundId: updatedRefund.id, tournamentId: tournament.id, actorUserId: input.actor.id },
+        "Tournament refund completion security event record failed after commit"
+      );
+    }
+
+    return { refund: updatedRefund };
+  },
+
+  updateRefundInstructions: async (
+    input: UpdateTournamentInstructionInput & { refundId: string; actor: AuthenticatedUser }
+  ): Promise<TournamentRefund> => {
+    if (!isOperator(input.actor)) {
+      throw new AppError("Only operators can update tournament refund instructions.", 403, "TOURNAMENT_REFUND_FORBIDDEN");
+    }
+
+    const client = await dbPool.connect();
+    try {
+      await client.query("BEGIN");
+      await appUserQueries.upsert(
+        { id: input.actor.id, email: input.actor.email, role: input.actor.role, status: input.actor.status },
+        client
+      );
+
+      const refund = await tournamentQueries.findTournamentRefundForUpdate(input.refundId, client);
+      if (!refund) throw new AppError("Tournament refund was not found.", 404, "TOURNAMENT_REFUND_NOT_FOUND");
+
+      const snapshot = await resolveUpdatedTournamentInstructions(
+        {
+          tournamentId: refund.tournament_id,
+          entryId: refund.entry_id,
+          userId: refund.user_id,
+          update: input
+        },
+        client
+      );
+
+      const updatedRefund = await tournamentQueries.updateTournamentRefundInstructions(
+        {
+          refundId: refund.id,
+          recipientName: snapshot.recipientName!,
+          bankName: snapshot.bankName!,
+          accountNumber: snapshot.accountNumber!,
+          accountNumberMasked: snapshot.accountNumberMasked!,
+          bankCode: snapshot.bankCode,
+          payoutNote: snapshot.payoutNote
+        },
+        client
+      );
+
+      await client.query("COMMIT");
+
+      await realtimeEventService.emitForOperators({
+        eventType: "admin.queue.tournament_refunds.changed",
+        entityType: "tournament_refund",
+        entityId: updatedRefund.id,
+        tournamentId: updatedRefund.tournament_id,
+        actorUserId: input.actor.id,
+        payload: { status: updatedRefund.status, instruction_status: updatedRefund.instruction_status }
+      });
+
+      return updatedRefund;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  },
+
+  listSettlements: async (status?: TournamentSettlementStatus) => tournamentQueries.listTournamentSettlements(status),
+  listPayouts: async (status?: TournamentPayoutStatus) => tournamentQueries.listTournamentPayouts(status),
+  listRefunds: async (status?: TournamentRefundStatus) => tournamentQueries.listTournamentRefunds(status),
 
   applyCumulativeScores: async (input: ApplyCumulativeScoresInput) => {
     if (!isOperator(input.actor)) {

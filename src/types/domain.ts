@@ -19,6 +19,7 @@ export type LedgerEntryType =
   | "settlement_reserved"
   | "commission_reserved"
   | "manual_payout_completed"
+  | "manual_refund_completed"
   | "refund_reserved"
   | "reversal";
 
@@ -146,6 +147,7 @@ export type TournamentStatus =
   | "settlement_pending"
   | "completed"
   | "cancelled"
+  | "refunded"
   | "voided";
 export type TournamentEntryType = "solo" | "team";
 export type TournamentFeeMode = "free" | "paid" | "sponsored" | "hybrid";
@@ -976,6 +978,12 @@ export type TournamentPrizeContribution = {
   amount_minor: number;
   external_reference: string | null;
   proof_url: string | null;
+  payout_recipient_name: string | null;
+  payout_bank_name: string | null;
+  payout_account_number: string | null;
+  payout_account_number_masked: string | null;
+  payout_bank_code: string | null;
+  payout_note: string | null;
   notes: string | null;
   reviewed_by_user_id: string | null;
   reviewed_at: string | null;
@@ -1017,7 +1025,15 @@ export type TournamentPayout = {
   completed_by_user_id: string | null;
   completed_at: string | null;
   payout_reference: string | null;
+  completion_proof_url: string | null;
   failure_note: string | null;
+  recipient_name: string | null;
+  bank_name: string | null;
+  account_number: string | null;
+  account_number_masked: string | null;
+  bank_code: string | null;
+  payout_note: string | null;
+  instruction_status: "ready" | "missing";
   metadata: JsonRecord;
   created_at: string;
   updated_at: string;
@@ -1037,7 +1053,15 @@ export type TournamentRefund = {
   completed_by_user_id: string | null;
   completed_at: string | null;
   refund_reference: string | null;
+  completion_proof_url: string | null;
   failure_note: string | null;
+  recipient_name: string | null;
+  bank_name: string | null;
+  account_number: string | null;
+  account_number_masked: string | null;
+  bank_code: string | null;
+  payout_note: string | null;
+  instruction_status: "ready" | "missing";
   metadata: JsonRecord;
   created_at: string;
   updated_at: string;

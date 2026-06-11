@@ -15,6 +15,9 @@ import {
   reserveRefundsSchema,
   reserveSettlementSchema,
   settlementQueueQuerySchema,
+  tournamentPayoutQueueQuerySchema,
+  tournamentRefundQueueQuerySchema,
+  tournamentSettlementQueueQuerySchema,
   updatePayoutInstructionsSchema,
   updateRefundInstructionsSchema
 } from "../validators/settlementValidator.js";
@@ -65,6 +68,40 @@ adminSettlementsRouter.post(
 );
 
 adminSettlementsRouter.get(
+  "/tournament-settlements",
+  requireAuth,
+  requireRole("admin"),
+  validateRequest({ query: tournamentSettlementQueueQuerySchema }),
+  asyncHandler(settlementController.tournamentSettlements)
+);
+
+adminSettlementsRouter.get(
+  "/tournament-payouts",
+  requireAuth,
+  requireRole("admin"),
+  validateRequest({ query: tournamentPayoutQueueQuerySchema }),
+  asyncHandler(settlementController.tournamentPayouts)
+);
+
+adminSettlementsRouter.post(
+  "/tournament-payouts/:id/instructions",
+  requireAuth,
+  requireRole("admin"),
+  requireAdminStepUp,
+  validateRequest({ params: payoutParamsSchema, body: updatePayoutInstructionsSchema }),
+  asyncHandler(settlementController.updateTournamentPayoutInstructions)
+);
+
+adminSettlementsRouter.post(
+  "/tournament-payouts/:id/complete",
+  requireAuth,
+  requireRole("admin"),
+  requireAdminStepUp,
+  validateRequest({ params: payoutParamsSchema, body: completePayoutSchema }),
+  asyncHandler(settlementController.completeTournamentPayout)
+);
+
+adminSettlementsRouter.get(
   "/refunds",
   requireAuth,
   requireRole("admin"),
@@ -97,4 +134,30 @@ adminSettlementsRouter.post(
   requireAdminStepUp,
   validateRequest({ params: refundParamsSchema, body: completeRefundSchema }),
   asyncHandler(settlementController.completeRefund)
+);
+
+adminSettlementsRouter.get(
+  "/tournament-refunds",
+  requireAuth,
+  requireRole("admin"),
+  validateRequest({ query: tournamentRefundQueueQuerySchema }),
+  asyncHandler(settlementController.tournamentRefunds)
+);
+
+adminSettlementsRouter.post(
+  "/tournament-refunds/:id/instructions",
+  requireAuth,
+  requireRole("admin"),
+  requireAdminStepUp,
+  validateRequest({ params: refundParamsSchema, body: updateRefundInstructionsSchema }),
+  asyncHandler(settlementController.updateTournamentRefundInstructions)
+);
+
+adminSettlementsRouter.post(
+  "/tournament-refunds/:id/complete",
+  requireAuth,
+  requireRole("admin"),
+  requireAdminStepUp,
+  validateRequest({ params: refundParamsSchema, body: completeRefundSchema }),
+  asyncHandler(settlementController.completeTournamentRefund)
 );
