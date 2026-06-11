@@ -14,7 +14,7 @@ import type { Queryable } from "../dbTypes.js";
 export type EvidenceInput = {
   evidenceType: EvidenceItemType;
   uri?: string;
-  title: string;
+  title?: string;
   notes?: string;
 };
 

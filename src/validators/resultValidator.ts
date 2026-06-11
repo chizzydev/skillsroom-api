@@ -6,7 +6,7 @@ const evidenceUriSchema = appEvidenceUriSchema("Evidence must be a hardened Skil
 const evidenceItemSchema = z.object({
   evidence_type: z.enum(["screenshot", "video", "link", "note"]),
   uri: evidenceUriSchema.optional(),
-  title: z.string().trim().min(2).max(120),
+  title: z.string().trim().min(2).max(120).optional(),
   notes: z.string().trim().min(2).max(500).optional()
 }).superRefine((value, ctx) => {
   if (value.evidence_type !== "note" && !value.uri) {

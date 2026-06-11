@@ -43,6 +43,13 @@ type ReviewClaimInput = {
   note?: string;
 };
 
+type NormalizedEvidenceInput = {
+  evidenceType: EvidenceInput["evidenceType"];
+  uri?: string;
+  title: string;
+  notes?: string;
+};
+
 function isOperator(actor: AuthenticatedUser) {
   return operatorRoles.has(actor.role);
 }
@@ -94,6 +101,40 @@ function findActorParticipantOrThrow(participants: MatchParticipant[], actor: Au
   return participant;
 }
 
+function normalizeEvidenceItems(evidence: EvidenceInput[], options?: { allowEmpty?: boolean }) {
+  if (!evidence.length) {
+    if (options?.allowEmpty) return [];
+    throw new AppError("Upload at least one evidence file before submitting this result.", 400, "EVIDENCE_REQUIRED");
+  }
+
+  return evidence.map<NormalizedEvidenceInput>((item, index) => {
+    const evidenceType = item.evidenceType;
+    const uri = item.uri?.trim();
+    const title = item.title?.trim();
+    const notes = item.notes?.trim();
+
+    if (!["screenshot", "video", "link", "note"].includes(evidenceType)) {
+      throw new AppError("Choose a valid evidence type before submitting this result.", 400, "EVIDENCE_TYPE_INVALID", {
+        evidence_index: index
+      });
+    }
+
+    if (evidenceType !== "note" && !uri) {
+      throw new AppError("Evidence file or link is required for screenshots, videos, and links.", 400, "EVIDENCE_URI_REQUIRED", {
+        evidence_index: index,
+        evidence_type: evidenceType
+      });
+    }
+
+    return {
+      evidenceType,
+      uri: uri || undefined,
+      title: title || `${evidenceType === "video" ? "Video" : evidenceType === "link" ? "Link" : "Screenshot"} evidence`,
+      notes: notes || undefined
+    };
+  });
+}
+
 export const resultReviewService = {
   submitResultClaim: async (input: SubmitResultClaimInput) => {
     const client = await dbPool.connect();
@@ -116,9 +157,17 @@ export const resultReviewService = {
       const participants = await matchRoomQueries.listParticipants(room.id, client);
       const claimant = findActorParticipantOrThrow(participants, input.actor);
       const winner = findParticipantOrThrow(participants, input.claimedWinnerParticipantId);
-
-      if (!input.evidence.length) {
-        throw new AppError("At least one evidence item is required.", 400, "EVIDENCE_REQUIRED");
+      const evidence = normalizeEvidenceItems(input.evidence);
+      const existingOpenClaim = (await resultQueries.listClaimsForRoom(room.id, client)).find((claim) =>
+        ["submitted", "opponent_agreed", "opponent_disputed"].includes(claim.status)
+      );
+      if (existingOpenClaim) {
+        throw new AppError(
+          "This room already has a result claim in progress. Review or resolve the current claim before submitting another one.",
+          409,
+          "RESULT_CLAIM_ALREADY_OPEN",
+          { result_claim_id: existingOpenClaim.id }
+        );
       }
 
       if (room.status === "active") {
@@ -138,7 +187,7 @@ export const resultReviewService = {
         client
       );
 
-      for (const item of input.evidence) {
+      for (const item of evidence) {
         await resultQueries.createEvidenceItem(
           {
             matchRoomId: room.id,
@@ -232,7 +281,8 @@ export const resultReviewService = {
         client
       );
 
-      for (const item of input.evidence ?? []) {
+      const responseEvidence = normalizeEvidenceItems(input.evidence ?? [], { allowEmpty: true });
+      for (const item of responseEvidence) {
         await resultQueries.createEvidenceItem(
           {
             matchRoomId: room.id,
