@@ -43,6 +43,15 @@ function isOperator(actor: AuthenticatedUser) {
 function maskSubmission(submission: ManualFundingSubmission, actor: AuthenticatedUser) {
   if (isOperator(actor) || submission.user_id === actor.id) return submission;
 
+  if (submission.status === "approved") {
+    return {
+      ...submission,
+      sender_account_name: null,
+      proof_note: null,
+      review_note: null
+    };
+  }
+
   return {
     ...submission,
     transfer_reference: "hidden",
