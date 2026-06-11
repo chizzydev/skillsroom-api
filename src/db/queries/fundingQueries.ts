@@ -22,6 +22,12 @@ export type CreateManualFundingSubmissionInput = {
   transferReference: string;
   senderAccountName?: string;
   senderBankName?: string;
+  payoutRecipientName?: string;
+  payoutBankName?: string;
+  payoutAccountNumber?: string;
+  payoutAccountNumberMasked?: string;
+  payoutBankCode?: string;
+  payoutNote?: string;
   proofUrl?: string;
   proofNote?: string;
 };
@@ -57,10 +63,16 @@ export const fundingQueries = {
          transfer_reference,
          sender_account_name,
          sender_bank_name,
+         payout_recipient_name,
+         payout_bank_name,
+         payout_account_number,
+         payout_account_number_masked,
+         payout_bank_code,
+         payout_note,
          proof_url,
          proof_note
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
        RETURNING *`,
       [
         input.matchRoomId,
@@ -71,6 +83,12 @@ export const fundingQueries = {
         input.transferReference,
         input.senderAccountName ?? null,
         input.senderBankName ?? null,
+        input.payoutRecipientName ?? null,
+        input.payoutBankName ?? null,
+        input.payoutAccountNumber ?? null,
+        input.payoutAccountNumberMasked ?? null,
+        input.payoutBankCode ?? null,
+        input.payoutNote ?? null,
         input.proofUrl ?? null,
         input.proofNote ?? null
       ]
@@ -115,6 +133,22 @@ export const fundingQueries = {
     const result = await db.query<ManualFundingSubmission>(
       "SELECT * FROM manual_funding_submissions WHERE id = $1 FOR UPDATE",
       [submissionId]
+    );
+    return result.rows[0] ?? null;
+  },
+
+  findLatestApprovedSubmissionForParticipant: async (
+    participantId: string,
+    db: Queryable = dbPool
+  ): Promise<ManualFundingSubmission | null> => {
+    const result = await db.query<ManualFundingSubmission>(
+      `SELECT *
+       FROM manual_funding_submissions
+       WHERE participant_id = $1
+         AND status = 'approved'
+       ORDER BY reviewed_at DESC NULLS LAST, created_at DESC
+       LIMIT 1`,
+      [participantId]
     );
     return result.rows[0] ?? null;
   },

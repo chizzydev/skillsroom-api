@@ -14,7 +14,9 @@ import {
   refundQueueQuerySchema,
   reserveRefundsSchema,
   reserveSettlementSchema,
-  settlementQueueQuerySchema
+  settlementQueueQuerySchema,
+  updatePayoutInstructionsSchema,
+  updateRefundInstructionsSchema
 } from "../validators/settlementValidator.js";
 
 export const adminSettlementsRouter = Router();
@@ -45,6 +47,15 @@ adminSettlementsRouter.get(
 );
 
 adminSettlementsRouter.post(
+  "/payouts/:id/instructions",
+  requireAuth,
+  requireRole("admin"),
+  requireAdminStepUp,
+  validateRequest({ params: payoutParamsSchema, body: updatePayoutInstructionsSchema }),
+  asyncHandler(settlementController.updatePayoutInstructions)
+);
+
+adminSettlementsRouter.post(
   "/payouts/:id/complete",
   requireAuth,
   requireRole("admin"),
@@ -68,6 +79,15 @@ adminSettlementsRouter.post(
   requireAdminStepUp,
   validateRequest({ body: reserveRefundsSchema }),
   asyncHandler(settlementController.reserveRefunds)
+);
+
+adminSettlementsRouter.post(
+  "/refunds/:id/instructions",
+  requireAuth,
+  requireRole("admin"),
+  requireAdminStepUp,
+  validateRequest({ params: refundParamsSchema, body: updateRefundInstructionsSchema }),
+  asyncHandler(settlementController.updateRefundInstructions)
 );
 
 adminSettlementsRouter.post(

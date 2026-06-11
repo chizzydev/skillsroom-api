@@ -346,6 +346,12 @@ export type ManualFundingSubmission = {
   transfer_reference: string;
   sender_account_name: string | null;
   sender_bank_name: string | null;
+  payout_recipient_name: string | null;
+  payout_bank_name: string | null;
+  payout_account_number: string | null;
+  payout_account_number_masked: string | null;
+  payout_bank_code: string | null;
+  payout_note: string | null;
   proof_url: string | null;
   proof_note: string | null;
   status: ManualFundingSubmissionStatus;
@@ -486,6 +492,7 @@ export type MatchPayout = {
   failure_note: string | null;
   recipient_name: string | null;
   bank_name: string | null;
+  account_number: string | null;
   account_number_masked: string | null;
   bank_code: string | null;
   payout_note: string | null;
@@ -519,6 +526,7 @@ export type MatchRefund = {
   failure_note: string | null;
   recipient_name: string | null;
   bank_name: string | null;
+  account_number: string | null;
   account_number_masked: string | null;
   bank_code: string | null;
   payout_note: string | null;

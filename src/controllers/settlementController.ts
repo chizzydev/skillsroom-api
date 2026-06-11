@@ -37,6 +37,20 @@ export const settlementController = {
     res.json(ok(result));
   },
 
+  updatePayoutInstructions: async (req: Request, res: Response) => {
+    const payout = await settlementService.updatePayoutInstructions({
+      payoutId: requiredParam(req.params.id, "id"),
+      actor: requireUser(req),
+      recipientName: req.body.recipient_name,
+      bankName: req.body.bank_name,
+      accountNumber: req.body.account_number,
+      bankCode: req.body.bank_code,
+      payoutNote: req.body.payout_note,
+      useFallback: req.body.use_fallback
+    });
+    res.json(ok({ payout }));
+  },
+
   reserveRefunds: async (req: Request, res: Response) => {
     const result = await settlementService.reserveRefunds({
       matchRoomId: req.body.match_room_id,
@@ -52,6 +66,20 @@ export const settlementController = {
       actor: requireUser(req),
       refundReference: req.body.refund_reference,
       completionProofUrl: req.body.completion_proof_url
+    });
+    res.json(ok({ refund }));
+  },
+
+  updateRefundInstructions: async (req: Request, res: Response) => {
+    const refund = await settlementService.updateRefundInstructions({
+      refundId: requiredParam(req.params.id, "id"),
+      actor: requireUser(req),
+      recipientName: req.body.recipient_name,
+      bankName: req.body.bank_name,
+      accountNumber: req.body.account_number,
+      bankCode: req.body.bank_code,
+      payoutNote: req.body.payout_note,
+      useFallback: req.body.use_fallback
     });
     res.json(ok({ refund }));
   },

@@ -165,6 +165,20 @@ export const matchRoomQueries = {
     return result.rows[0] ?? null;
   },
 
+  findParticipantById: async (
+    participantId: string,
+    db: Queryable = dbPool
+  ): Promise<MatchParticipant | null> => {
+    const result = await db.query<MatchParticipant>(
+      `SELECT * FROM match_participants
+       WHERE id = $1
+       LIMIT 1`,
+      [participantId]
+    );
+
+    return result.rows[0] ?? null;
+  },
+
   listParticipants: async (matchRoomId: string, db: Queryable = dbPool): Promise<MatchParticipant[]> => {
     const result = await db.query<MatchParticipant>(
       `SELECT * FROM match_participants

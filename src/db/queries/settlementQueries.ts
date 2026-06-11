@@ -73,6 +73,7 @@ export const settlementQueries = {
       queuedByUserId: string;
       recipientName?: string | null;
       bankName?: string | null;
+      accountNumber?: string | null;
       accountNumberMasked?: string | null;
       bankCode?: string | null;
       payoutNote?: string | null;
@@ -91,12 +92,13 @@ export const settlementQueries = {
          queued_by_user_id,
          recipient_name,
          bank_name,
+         account_number,
          account_number_masked,
          bank_code,
          payout_note,
          instruction_status
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
        RETURNING *`,
       [
         input.settlementId,
@@ -108,6 +110,7 @@ export const settlementQueries = {
         input.queuedByUserId,
         input.recipientName ?? null,
         input.bankName ?? null,
+        input.accountNumber ?? null,
         input.accountNumberMasked ?? null,
         input.bankCode ?? null,
         input.payoutNote ?? null,
@@ -167,6 +170,46 @@ export const settlementQueries = {
     return row;
   },
 
+  updatePayoutInstructions: async (
+    input: {
+      payoutId: string;
+      recipientName: string;
+      bankName: string;
+      accountNumber: string;
+      accountNumberMasked: string;
+      bankCode?: string | null;
+      payoutNote?: string | null;
+    },
+    db: Queryable
+  ): Promise<MatchPayout> => {
+    const result = await db.query<MatchPayout>(
+      `UPDATE match_payouts
+       SET recipient_name = $2,
+           bank_name = $3,
+           account_number = $4,
+           account_number_masked = $5,
+           bank_code = $6,
+           payout_note = $7,
+           instruction_status = 'ready',
+           updated_at = NOW()
+       WHERE id = $1
+       RETURNING *`,
+      [
+        input.payoutId,
+        input.recipientName,
+        input.bankName,
+        input.accountNumber,
+        input.accountNumberMasked,
+        input.bankCode ?? null,
+        input.payoutNote ?? null
+      ]
+    );
+
+    const row = result.rows[0];
+    if (!row) throw new Error("Payout instruction update failed.");
+    return row;
+  },
+
   updateSettlementStatus: async (
     settlementId: string,
     status: SettlementStatus,
@@ -200,6 +243,7 @@ export const settlementQueries = {
       queuedByUserId: string;
       recipientName?: string | null;
       bankName?: string | null;
+      accountNumber?: string | null;
       accountNumberMasked?: string | null;
       bankCode?: string | null;
       payoutNote?: string | null;
@@ -218,12 +262,13 @@ export const settlementQueries = {
          queued_by_user_id,
          recipient_name,
          bank_name,
+         account_number,
          account_number_masked,
          bank_code,
          payout_note,
          instruction_status
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
        RETURNING *`,
       [
         input.matchRoomId,
@@ -235,6 +280,7 @@ export const settlementQueries = {
         input.queuedByUserId,
         input.recipientName ?? null,
         input.bankName ?? null,
+        input.accountNumber ?? null,
         input.accountNumberMasked ?? null,
         input.bankCode ?? null,
         input.payoutNote ?? null,
@@ -275,6 +321,46 @@ export const settlementQueries = {
 
     const row = result.rows[0];
     if (!row) throw new Error("Refund status update failed.");
+    return row;
+  },
+
+  updateRefundInstructions: async (
+    input: {
+      refundId: string;
+      recipientName: string;
+      bankName: string;
+      accountNumber: string;
+      accountNumberMasked: string;
+      bankCode?: string | null;
+      payoutNote?: string | null;
+    },
+    db: Queryable
+  ): Promise<MatchRefund> => {
+    const result = await db.query<MatchRefund>(
+      `UPDATE match_refunds
+       SET recipient_name = $2,
+           bank_name = $3,
+           account_number = $4,
+           account_number_masked = $5,
+           bank_code = $6,
+           payout_note = $7,
+           instruction_status = 'ready',
+           updated_at = NOW()
+       WHERE id = $1
+       RETURNING *`,
+      [
+        input.refundId,
+        input.recipientName,
+        input.bankName,
+        input.accountNumber,
+        input.accountNumberMasked,
+        input.bankCode ?? null,
+        input.payoutNote ?? null
+      ]
+    );
+
+    const row = result.rows[0];
+    if (!row) throw new Error("Refund instruction update failed.");
     return row;
   },
 

@@ -59,6 +59,12 @@ function maskSubmission(submission: ManualFundingSubmission, actor: Authenticate
     return {
       ...submission,
       sender_account_name: null,
+      payout_recipient_name: null,
+      payout_bank_name: null,
+      payout_account_number: null,
+      payout_account_number_masked: null,
+      payout_bank_code: null,
+      payout_note: null,
       proof_note: null,
       review_note: null
     };
@@ -69,6 +75,12 @@ function maskSubmission(submission: ManualFundingSubmission, actor: Authenticate
     transfer_reference: "hidden",
     sender_account_name: null,
     sender_bank_name: null,
+    payout_recipient_name: null,
+    payout_bank_name: null,
+    payout_account_number: null,
+    payout_account_number_masked: null,
+    payout_bank_code: null,
+    payout_note: null,
     proof_url: null,
     proof_note: null,
     review_note: null
@@ -178,6 +190,12 @@ export const manualFundingService = {
           transferReference: input.transferReference || `SCREENSHOT-${room.room_code}-${Date.now()}`,
           senderAccountName: input.senderAccountName,
           senderBankName: input.senderBankName,
+          payoutRecipientName: input.payoutRecipientName,
+          payoutBankName: input.payoutBankName,
+          payoutAccountNumber: input.payoutAccountNumber?.replace(/\s+/g, ""),
+          payoutAccountNumberMasked: input.payoutAccountNumber ? maskAccountNumber(input.payoutAccountNumber) : undefined,
+          payoutBankCode: input.payoutBankCode,
+          payoutNote: input.payoutNote,
           proofUrl: input.proofUrl,
           proofNote: input.proofNote
         },

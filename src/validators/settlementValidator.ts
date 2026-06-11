@@ -24,6 +24,30 @@ export const completeRefundSchema = z.object({
   completion_proof_url: proofUriSchema
 });
 
+const instructionEditorSchema = z.object({
+  recipient_name: z.string().trim().min(2).max(120).optional(),
+  bank_name: z.string().trim().min(2).max(120).optional(),
+  account_number: z.string().trim().regex(/^\d{6,20}$/, "Account number must be 6 to 20 digits.").optional(),
+  bank_code: z.string().trim().min(2).max(40).optional(),
+  payout_note: z.string().trim().max(240).optional(),
+  use_fallback: z.boolean().optional()
+}).superRefine((value, ctx) => {
+  if (value.use_fallback) return;
+
+  if (!value.recipient_name) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["recipient_name"], message: "Recipient name is required." });
+  }
+  if (!value.bank_name) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["bank_name"], message: "Bank name is required." });
+  }
+  if (!value.account_number) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["account_number"], message: "Account number is required." });
+  }
+});
+
+export const updatePayoutInstructionsSchema = instructionEditorSchema;
+export const updateRefundInstructionsSchema = instructionEditorSchema;
+
 export const payoutParamsSchema = z.object({
   id: z.string().uuid()
 });

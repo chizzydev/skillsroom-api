@@ -9,6 +9,7 @@ import { settlementQueries } from "../db/queries/settlementQueries.js";
 import type { Queryable } from "../db/dbTypes.js";
 import type { AuthenticatedUser } from "../types/auth.js";
 import type {
+  ManualFundingSubmission,
   MatchParticipant,
   MatchResultClaim,
   MatchRoom,
@@ -50,6 +51,25 @@ type CompleteRefundInput = {
   completionProofUrl: string;
 };
 
+type UpdateInstructionInput = {
+  recipientName?: string;
+  bankName?: string;
+  accountNumber?: string;
+  bankCode?: string;
+  payoutNote?: string;
+  useFallback?: boolean;
+};
+
+type InstructionSnapshot = {
+  recipientName: string | null;
+  bankName: string | null;
+  accountNumber: string | null;
+  accountNumberMasked: string | null;
+  bankCode: string | null;
+  payoutNote: string | null;
+  instructionStatus: "ready" | "missing";
+};
+
 async function transitionRoomIfAllowed(
   room: MatchRoom,
   nextStatus: MatchRoomStatus,
@@ -84,11 +104,12 @@ function calculateCommission(grossPoolMinor: number, commissionBps: number) {
   return Math.floor((grossPoolMinor * commissionBps) / 10_000);
 }
 
-function snapshotPayoutProfile(profile: PlayerPayoutProfile | null | undefined) {
+function snapshotPayoutProfile(profile: PlayerPayoutProfile | null | undefined): InstructionSnapshot {
   if (!profile) {
     return {
       recipientName: null,
       bankName: null,
+      accountNumber: null,
       accountNumberMasked: null,
       bankCode: null,
       payoutNote: null,
@@ -99,11 +120,100 @@ function snapshotPayoutProfile(profile: PlayerPayoutProfile | null | undefined) 
   return {
     recipientName: profile.recipient_name,
     bankName: profile.bank_name,
+    accountNumber: profile.account_number,
     accountNumberMasked: profile.account_number_masked,
     bankCode: profile.bank_code,
     payoutNote: profile.payout_note,
     instructionStatus: "ready" as const
   };
+}
+
+function snapshotFundingSubmission(submission: ManualFundingSubmission | null | undefined): InstructionSnapshot {
+  if (!submission?.payout_recipient_name || !submission.payout_bank_name || !submission.payout_account_number) {
+    return {
+      recipientName: null,
+      bankName: null,
+      accountNumber: null,
+      accountNumberMasked: null,
+      bankCode: null,
+      payoutNote: null,
+      instructionStatus: "missing"
+    };
+  }
+
+  return {
+    recipientName: submission.payout_recipient_name,
+    bankName: submission.payout_bank_name,
+    accountNumber: submission.payout_account_number,
+    accountNumberMasked: submission.payout_account_number_masked ?? null,
+    bankCode: submission.payout_bank_code ?? null,
+    payoutNote: submission.payout_note ?? null,
+    instructionStatus: "ready"
+  };
+}
+
+function maskAccountNumber(accountNumber: string) {
+  const digits = accountNumber.replace(/\s+/g, "");
+  if (digits.length <= 4) return digits;
+  return `${"*".repeat(Math.max(0, digits.length - 4))}${digits.slice(-4)}`;
+}
+
+function snapshotManualInstructions(input: Required<Pick<UpdateInstructionInput, "recipientName" | "bankName" | "accountNumber">> & Pick<UpdateInstructionInput, "bankCode" | "payoutNote">): InstructionSnapshot {
+  const accountNumber = input.accountNumber.replace(/\s+/g, "");
+  return {
+    recipientName: input.recipientName.trim(),
+    bankName: input.bankName.trim(),
+    accountNumber,
+    accountNumberMasked: maskAccountNumber(accountNumber),
+    bankCode: input.bankCode?.trim() || null,
+    payoutNote: input.payoutNote?.trim() || null,
+    instructionStatus: "ready"
+  };
+}
+
+async function resolveInstructionSnapshot(participant: MatchParticipant, client: Queryable): Promise<InstructionSnapshot> {
+  const latestApprovedSubmission = await fundingQueries.findLatestApprovedSubmissionForParticipant(participant.id, client);
+  const fundingSnapshot = snapshotFundingSubmission(latestApprovedSubmission);
+  if (fundingSnapshot.instructionStatus === "ready") {
+    return fundingSnapshot;
+  }
+
+  const payoutProfile = await profileQueries.findPayoutProfileByUserId(participant.user_id, client);
+  return snapshotPayoutProfile(payoutProfile);
+}
+
+async function resolveUpdatedInstructionSnapshot(
+  participant: MatchParticipant,
+  input: UpdateInstructionInput,
+  client: Queryable
+): Promise<InstructionSnapshot> {
+  if (input.useFallback) {
+    const snapshot = await resolveInstructionSnapshot(participant, client);
+    if (snapshot.instructionStatus !== "ready") {
+      throw new AppError(
+        "No saved payout instructions were found on the latest approved funding submission or player payout profile.",
+        409,
+        "PAYOUT_INSTRUCTIONS_NOT_FOUND"
+      );
+    }
+    return snapshot;
+  }
+
+  if (!input.recipientName || !input.bankName || !input.accountNumber) {
+    throw new AppError(
+      "Recipient name, bank name, and account number are required when saving payout instructions.",
+      400,
+      "PAYOUT_INSTRUCTIONS_INCOMPLETE"
+    );
+  }
+
+  return snapshotManualInstructions({
+    recipientName: input.recipientName,
+    bankName: input.bankName,
+    accountNumber: input.accountNumber,
+    bankCode: input.bankCode,
+    payoutNote: input.payoutNote
+  });
 }
 
 async function notifySettlementQueued(
@@ -166,8 +276,7 @@ async function reserveSettlementInTransaction(
   const grossPoolMinor = input.room.entry_amount_minor * fundedParticipants.length;
   const commissionMinor = calculateCommission(grossPoolMinor, input.room.commission_bps);
   const payoutMinor = grossPoolMinor - commissionMinor;
-  const winnerPayoutProfile = await profileQueries.findPayoutProfileByUserId(winner.user_id, client);
-  const payoutSnapshot = snapshotPayoutProfile(winnerPayoutProfile);
+  const payoutSnapshot = await resolveInstructionSnapshot(winner, client);
 
   const settlement = await settlementQueries.createSettlement(
     {
@@ -197,6 +306,7 @@ async function reserveSettlementInTransaction(
       queuedByUserId: input.actorUserId,
       recipientName: payoutSnapshot.recipientName,
       bankName: payoutSnapshot.bankName,
+      accountNumber: payoutSnapshot.accountNumber,
       accountNumberMasked: payoutSnapshot.accountNumberMasked,
       bankCode: payoutSnapshot.bankCode,
       payoutNote: payoutSnapshot.payoutNote,
@@ -526,8 +636,7 @@ export const settlementService = {
 
       const refunds = [];
       for (const participant of participants) {
-        const payoutProfile = await profileQueries.findPayoutProfileByUserId(participant.user_id, client);
-        const refundSnapshot = snapshotPayoutProfile(payoutProfile);
+        const refundSnapshot = await resolveInstructionSnapshot(participant, client);
         const refund = await settlementQueries.createRefund(
           {
             matchRoomId: room.id,
@@ -539,6 +648,7 @@ export const settlementService = {
             queuedByUserId: input.actor.id,
             recipientName: refundSnapshot.recipientName,
             bankName: refundSnapshot.bankName,
+            accountNumber: refundSnapshot.accountNumber,
             accountNumberMasked: refundSnapshot.accountNumberMasked,
             bankCode: refundSnapshot.bankCode,
             payoutNote: refundSnapshot.payoutNote,
@@ -738,6 +848,130 @@ export const settlementService = {
         actor: input.actor,
         message: "Manual refund completed.",
         metadata: { match_room_id: room.id, refund_id: refund.id }
+      });
+
+      return updatedRefund;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  },
+
+  updatePayoutInstructions: async (
+    input: { payoutId: string; actor: AuthenticatedUser } & UpdateInstructionInput
+  ) => {
+    const client = await dbPool.connect();
+    try {
+      await client.query("BEGIN");
+      const payout = await settlementQueries.findPayoutForUpdate(input.payoutId, client);
+      if (!payout) throw new AppError("Payout was not found.", 404, "PAYOUT_NOT_FOUND");
+      if (payout.status !== "queued") {
+        throw new AppError("Only queued payouts can be updated.", 409, "PAYOUT_NOT_EDITABLE");
+      }
+
+      const participant = await matchRoomQueries.findParticipantById(payout.participant_id, client);
+      if (!participant) throw new AppError("Participant was not found for this payout.", 404, "PAYOUT_PARTICIPANT_NOT_FOUND");
+
+      const snapshot = await resolveUpdatedInstructionSnapshot(participant, input, client);
+      const updatedPayout = await settlementQueries.updatePayoutInstructions(
+        {
+          payoutId: payout.id,
+          recipientName: snapshot.recipientName!,
+          bankName: snapshot.bankName!,
+          accountNumber: snapshot.accountNumber!,
+          accountNumberMasked: snapshot.accountNumberMasked!,
+          bankCode: snapshot.bankCode,
+          payoutNote: snapshot.payoutNote
+        },
+        client
+      );
+
+      await realtimeEventService.emitForOperators(
+        {
+          eventType: "admin.queue.settlements.changed",
+          entityType: "match_payout",
+          entityId: updatedPayout.id,
+          matchRoomId: updatedPayout.match_room_id,
+          actorUserId: input.actor.id,
+          payload: {
+            status: updatedPayout.status,
+            amount_minor: updatedPayout.amount_minor,
+            instruction_status: updatedPayout.instruction_status
+          }
+        },
+        client
+      );
+
+      await client.query("COMMIT");
+      await securityEventService.record({
+        event: "payout.instructions_updated",
+        actor: input.actor,
+        message: "Queued payout instructions updated.",
+        metadata: { match_room_id: updatedPayout.match_room_id, payout_id: updatedPayout.id }
+      });
+
+      return updatedPayout;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  },
+
+  updateRefundInstructions: async (
+    input: { refundId: string; actor: AuthenticatedUser } & UpdateInstructionInput
+  ) => {
+    const client = await dbPool.connect();
+    try {
+      await client.query("BEGIN");
+      const refund = await settlementQueries.findRefundForUpdate(input.refundId, client);
+      if (!refund) throw new AppError("Refund was not found.", 404, "REFUND_NOT_FOUND");
+      if (refund.status !== "queued") {
+        throw new AppError("Only queued refunds can be updated.", 409, "REFUND_NOT_EDITABLE");
+      }
+
+      const participant = await matchRoomQueries.findParticipantById(refund.participant_id, client);
+      if (!participant) throw new AppError("Participant was not found for this refund.", 404, "REFUND_PARTICIPANT_NOT_FOUND");
+
+      const snapshot = await resolveUpdatedInstructionSnapshot(participant, input, client);
+      const updatedRefund = await settlementQueries.updateRefundInstructions(
+        {
+          refundId: refund.id,
+          recipientName: snapshot.recipientName!,
+          bankName: snapshot.bankName!,
+          accountNumber: snapshot.accountNumber!,
+          accountNumberMasked: snapshot.accountNumberMasked!,
+          bankCode: snapshot.bankCode,
+          payoutNote: snapshot.payoutNote
+        },
+        client
+      );
+
+      await realtimeEventService.emitForOperators(
+        {
+          eventType: "admin.queue.refunds.changed",
+          entityType: "match_refund",
+          entityId: updatedRefund.id,
+          matchRoomId: updatedRefund.match_room_id,
+          actorUserId: input.actor.id,
+          payload: {
+            status: updatedRefund.status,
+            amount_minor: updatedRefund.amount_minor,
+            instruction_status: updatedRefund.instruction_status
+          }
+        },
+        client
+      );
+
+      await client.query("COMMIT");
+      await securityEventService.record({
+        event: "refund.instructions_updated",
+        actor: input.actor,
+        message: "Queued refund instructions updated.",
+        metadata: { match_room_id: updatedRefund.match_room_id, refund_id: updatedRefund.id }
       });
 
       return updatedRefund;
