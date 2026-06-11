@@ -33,7 +33,8 @@ type ReserveSettlementInput = {
 type CompletePayoutInput = {
   payoutId: string;
   actor: AuthenticatedUser;
-  payoutReference: string;
+  payoutReference?: string;
+  completionProofUrl: string;
 };
 
 type ReserveRefundsInput = {
@@ -45,7 +46,8 @@ type ReserveRefundsInput = {
 type CompleteRefundInput = {
   refundId: string;
   actor: AuthenticatedUser;
-  refundReference: string;
+  refundReference?: string;
+  completionProofUrl: string;
 };
 
 async function transitionRoomIfAllowed(
@@ -416,6 +418,7 @@ export const settlementService = {
         "completed",
         input.actor.id,
         input.payoutReference,
+        input.completionProofUrl,
         client
       );
       const updatedSettlement = await settlementQueries.updateSettlementStatus(settlement.id, "completed", input.actor.id, client);
@@ -663,6 +666,7 @@ export const settlementService = {
         "completed",
         input.actor.id,
         input.refundReference,
+        input.completionProofUrl,
         client
       );
       await fundingQueries.updateParticipantFundingStatus(refund.participant_id, "refunded", client);

@@ -2,6 +2,7 @@ import { dbPool } from "../config/db.js";
 import { fundingQueries } from "../db/queries/fundingQueries.js";
 import { appUserQueries } from "../db/queries/appUserQueries.js";
 import { matchRoomQueries } from "../db/queries/matchRoomQueries.js";
+import { profileQueries } from "../db/queries/profileQueries.js";
 import type { Queryable } from "../db/dbTypes.js";
 import type {
   ManualFundingSubmission,
@@ -25,6 +26,11 @@ type SubmitFundingInput = {
   transferReference?: string;
   senderAccountName: string;
   senderBankName: string;
+  payoutRecipientName?: string;
+  payoutBankName?: string;
+  payoutAccountNumber?: string;
+  payoutBankCode?: string;
+  payoutNote?: string;
   proofUrl: string;
   proofNote?: string;
 };
@@ -38,6 +44,12 @@ type ReviewFundingInput = {
 
 function isOperator(actor: AuthenticatedUser) {
   return operatorRoles.has(actor.role);
+}
+
+function maskAccountNumber(accountNumber: string) {
+  const digits = accountNumber.replace(/\s+/g, "");
+  if (digits.length <= 4) return digits;
+  return `${"*".repeat(Math.max(0, digits.length - 4))}${digits.slice(-4)}`;
 }
 
 function maskSubmission(submission: ManualFundingSubmission, actor: AuthenticatedUser) {
@@ -130,6 +142,30 @@ export const manualFundingService = {
         throw new AppError("Funding amount must match the room entry amount exactly.", 409, "FUNDING_AMOUNT_MISMATCH", {
           expected_amount_minor: room.entry_amount_minor
         });
+      }
+
+      if (input.payoutAccountNumber || input.payoutBankName || input.payoutRecipientName || input.payoutBankCode || input.payoutNote) {
+        if (!input.payoutRecipientName || !input.payoutBankName || !input.payoutAccountNumber) {
+          throw new AppError(
+            "Recipient name, bank name, and account number are all required when adding payout instructions.",
+            400,
+            "PAYOUT_PROFILE_INCOMPLETE"
+          );
+        }
+
+        await profileQueries.upsertPayoutProfile(
+          {
+            userId: input.actor.id,
+            recipientName: input.payoutRecipientName,
+            bankName: input.payoutBankName,
+            accountNumber: input.payoutAccountNumber.replace(/\s+/g, ""),
+            accountNumberMasked: maskAccountNumber(input.payoutAccountNumber),
+            bankCode: input.payoutBankCode,
+            payoutNote: input.payoutNote,
+            currency: room.currency
+          },
+          client
+        );
       }
 
       const submission = await fundingQueries.createSubmission(

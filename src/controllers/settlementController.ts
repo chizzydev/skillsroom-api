@@ -31,7 +31,8 @@ export const settlementController = {
     const result = await settlementService.completePayout({
       payoutId: requiredParam(req.params.id, "id"),
       actor: requireUser(req),
-      payoutReference: req.body.payout_reference
+      payoutReference: req.body.payout_reference,
+      completionProofUrl: req.body.completion_proof_url
     });
     res.json(ok(result));
   },
@@ -49,7 +50,8 @@ export const settlementController = {
     const refund = await settlementService.completeRefund({
       refundId: requiredParam(req.params.id, "id"),
       actor: requireUser(req),
-      refundReference: req.body.refund_reference
+      refundReference: req.body.refund_reference,
+      completionProofUrl: req.body.completion_proof_url
     });
     res.json(ok({ refund }));
   },

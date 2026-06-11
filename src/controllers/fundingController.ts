@@ -26,6 +26,11 @@ export const fundingController = {
       transferReference: req.body.transfer_reference,
       senderAccountName: req.body.sender_account_name,
       senderBankName: req.body.sender_bank_name,
+      payoutRecipientName: req.body.payout_recipient_name,
+      payoutBankName: req.body.payout_bank_name,
+      payoutAccountNumber: req.body.payout_account_number,
+      payoutBankCode: req.body.payout_bank_code,
+      payoutNote: req.body.payout_note,
       proofUrl: req.body.proof_url,
       proofNote: req.body.proof_note
     });

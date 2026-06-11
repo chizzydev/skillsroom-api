@@ -482,6 +482,7 @@ export type MatchPayout = {
   completed_by_user_id: string | null;
   completed_at: string | null;
   payout_reference: string | null;
+  completion_proof_url: string | null;
   failure_note: string | null;
   recipient_name: string | null;
   bank_name: string | null;
@@ -514,6 +515,7 @@ export type MatchRefund = {
   completed_by_user_id: string | null;
   completed_at: string | null;
   refund_reference: string | null;
+  completion_proof_url: string | null;
   failure_note: string | null;
   recipient_name: string | null;
   bank_name: string | null;

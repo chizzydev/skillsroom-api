@@ -146,6 +146,7 @@ export const settlementQueries = {
     status: PayoutStatus,
     actorUserId: string,
     payoutReference: string | undefined,
+    completionProofUrl: string | undefined,
     db: Queryable
   ): Promise<MatchPayout> => {
     const result = await db.query<MatchPayout>(
@@ -154,10 +155,11 @@ export const settlementQueries = {
            completed_by_user_id = CASE WHEN $2 = 'completed' THEN $3 ELSE completed_by_user_id END,
            completed_at = CASE WHEN $2 = 'completed' THEN NOW() ELSE completed_at END,
            payout_reference = COALESCE($4, payout_reference),
+           completion_proof_url = COALESCE($5, completion_proof_url),
            updated_at = NOW()
        WHERE id = $1
        RETURNING *`,
-      [payoutId, status, actorUserId, payoutReference ?? null]
+      [payoutId, status, actorUserId, payoutReference ?? null, completionProofUrl ?? null]
     );
 
     const row = result.rows[0];
@@ -255,6 +257,7 @@ export const settlementQueries = {
     status: RefundStatus,
     actorUserId: string,
     refundReference: string | undefined,
+    completionProofUrl: string | undefined,
     db: Queryable
   ): Promise<MatchRefund> => {
     const result = await db.query<MatchRefund>(
@@ -263,10 +266,11 @@ export const settlementQueries = {
            completed_by_user_id = CASE WHEN $2 = 'completed' THEN $3 ELSE completed_by_user_id END,
            completed_at = CASE WHEN $2 = 'completed' THEN NOW() ELSE completed_at END,
            refund_reference = COALESCE($4, refund_reference),
+           completion_proof_url = COALESCE($5, completion_proof_url),
            updated_at = NOW()
        WHERE id = $1
        RETURNING *`,
-      [refundId, status, actorUserId, refundReference ?? null]
+      [refundId, status, actorUserId, refundReference ?? null, completionProofUrl ?? null]
     );
 
     const row = result.rows[0];
