@@ -514,6 +514,15 @@ export const settlementService = {
     const client = await dbPool.connect();
     try {
       await client.query("BEGIN");
+      await appUserQueries.upsert(
+        {
+          id: input.actor.id,
+          email: input.actor.email,
+          role: input.actor.role,
+          status: input.actor.status
+        },
+        client
+      );
       const payout = await settlementQueries.findPayoutForUpdate(input.payoutId, client);
       if (!payout) throw new AppError("Payout was not found.", 404, "PAYOUT_NOT_FOUND");
       if (payout.status !== "queued") throw new AppError("Only queued payouts can be completed.", 409, "PAYOUT_NOT_COMPLETABLE");
@@ -765,6 +774,15 @@ export const settlementService = {
     const client = await dbPool.connect();
     try {
       await client.query("BEGIN");
+      await appUserQueries.upsert(
+        {
+          id: input.actor.id,
+          email: input.actor.email,
+          role: input.actor.role,
+          status: input.actor.status
+        },
+        client
+      );
       const refund = await settlementQueries.findRefundForUpdate(input.refundId, client);
       if (!refund) throw new AppError("Refund was not found.", 404, "REFUND_NOT_FOUND");
       if (refund.status !== "queued") throw new AppError("Only queued refunds can be completed.", 409, "REFUND_NOT_COMPLETABLE");
