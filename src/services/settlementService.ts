@@ -71,6 +71,18 @@ type InstructionSnapshot = {
   instructionStatus: "ready" | "missing";
 };
 
+type DatabaseLikeError = Error & {
+  code?: string;
+  constraint?: string;
+  detail?: string;
+};
+
+function settlementStageError(code: string, stage: string, error: unknown) {
+  const dbError = error as DatabaseLikeError | null;
+  const suffix = dbError?.code ? ` (${dbError.code})` : "";
+  return new AppError(`${code} failed while ${stage}${suffix}.`, 500, code === "PAYOUT_COMPLETION_FAILED" ? code : "REFUND_COMPLETION_FAILED");
+}
+
 async function transitionRoomIfAllowed(
   room: MatchRoom,
   nextStatus: MatchRoomStatus,
@@ -518,7 +530,6 @@ export const settlementService = {
     let updatedPayout: Awaited<ReturnType<typeof settlementQueries.updatePayoutStatus>> | null = null;
     let updatedSettlement: Awaited<ReturnType<typeof settlementQueries.updateSettlementStatus>> | null = null;
     let room: MatchRoom | null = null;
-    let payoutMatchRoomId: string | null = null;
     try {
       await client.query("BEGIN");
       stage = "syncing operator account";
@@ -535,7 +546,6 @@ export const settlementService = {
       const payout = await settlementQueries.findPayoutForUpdate(input.payoutId, client);
       if (!payout) throw new AppError("Payout was not found.", 404, "PAYOUT_NOT_FOUND");
       if (payout.status !== "queued") throw new AppError("Only queued payouts can be completed.", 409, "PAYOUT_NOT_COMPLETABLE");
-      payoutMatchRoomId = payout.match_room_id;
 
       stage = "locking settlement";
       const settlement = await settlementQueries.findSettlementForUpdate(payout.settlement_id, client);
@@ -602,10 +612,10 @@ export const settlementService = {
       if (!committed) {
         await client.query("ROLLBACK");
       }
-      if (error instanceof AppError || (error && typeof error === "object" && "code" in error)) {
+      if (error instanceof AppError) {
         throw error;
       }
-      throw new AppError(`Payout completion failed while ${stage}.`, 500, "PAYOUT_COMPLETION_FAILED");
+      throw settlementStageError("PAYOUT_COMPLETION_FAILED", stage, error);
     } finally {
       client.release();
     }
@@ -889,10 +899,10 @@ export const settlementService = {
       if (!committed) {
         await client.query("ROLLBACK");
       }
-      if (error instanceof AppError || (error && typeof error === "object" && "code" in error)) {
+      if (error instanceof AppError) {
         throw error;
       }
-      throw new AppError(`Refund completion failed while ${stage}.`, 500, "REFUND_COMPLETION_FAILED");
+      throw settlementStageError("REFUND_COMPLETION_FAILED", stage, error);
     } finally {
       client.release();
     }
