@@ -29,7 +29,7 @@ function normalizeUnexpectedError(error: unknown) {
     );
   }
 
-  if (pgError?.code === "22P02" || pgError?.code === "23514") {
+  if (pgError?.code === "22P02" || pgError?.code === "23514" || pgError?.code === "23502") {
     return new AppError(
       "Submitted data did not pass server validation. Review the form and try again.",
       400,

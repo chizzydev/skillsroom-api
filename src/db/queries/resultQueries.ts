@@ -49,7 +49,7 @@ export const resultQueries = {
         input.claimantUserId,
         input.claimedWinnerParticipantId,
         input.claimedWinnerUserId,
-        input.scoreSummary ?? null,
+        input.scoreSummary ?? "",
         input.note ?? null
       ]
     );
