@@ -57,6 +57,7 @@ export type TournamentDetail = TournamentListRow & {
   matches: TournamentMatch[];
   match_sides: TournamentMatchSide[];
   match_check_ins: unknown[];
+  result_reviews: TournamentMatchResultReview[];
   standings: TournamentStanding[];
   prize_allocations: TournamentPrizeAllocation[];
   prize_contributions: TournamentPrizeContribution[];
@@ -2199,6 +2200,14 @@ export const tournamentQueries = {
            ),
            '[]'::jsonb
          ) AS match_check_ins,
+         COALESCE(
+           (
+             SELECT jsonb_agg(to_jsonb(tmrr) ORDER BY tmrr.created_at DESC)
+             FROM tournament_match_result_reviews tmrr
+             WHERE tmrr.tournament_id = t.id
+           ),
+           '[]'::jsonb
+         ) AS result_reviews,
          COALESCE(
            (
              SELECT jsonb_agg(to_jsonb(tst) ORDER BY tst.rank NULLS LAST, tst.points DESC, tst.wins DESC, tst.losses ASC)

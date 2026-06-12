@@ -7,6 +7,7 @@ import { communityQueries } from "../db/queries/communityQueries.js";
 import { gameQueries } from "../db/queries/gameQueries.js";
 import { matchRoomQueries } from "../db/queries/matchRoomQueries.js";
 import { profileQueries } from "../db/queries/profileQueries.js";
+import { resultQueries } from "../db/queries/resultQueries.js";
 import {
   tournamentQueries,
   type TournamentMatchLinkCandidate,
@@ -57,6 +58,8 @@ import { ledgerService } from "./ledgerService.js";
 import { scheduleNotificationEmails } from "./emailNotificationService.js";
 import { realtimeEventService } from "./realtimeEventService.js";
 import { securityEventService } from "./securityEventService.js";
+
+const cumulativeTournamentFormats = new Set<TournamentFormat>(["free_for_all", "leaderboard", "race", "time_trial", "grand_prix"]);
 
 function slugify(value: string) {
   return value
@@ -3954,65 +3957,720 @@ async function transitionLinkedRoomForTournamentReview(
 
 async function applyGenericTournamentMatchDecision(
   input: {
-    tournamentId: string;
+    tournament: Tournament;
     match: TournamentMatch;
     winnerSide: TournamentMatchSideWithEntry;
     penalizedSide?: TournamentMatchSideWithEntry;
     decision: TournamentResultReviewDecision;
     reviewId: string;
+    actorUserId: string;
+    resultClaimId: string;
+    scoreSummary?: string;
   },
   client: Queryable
 ) {
-  await tournamentQueries.updateMatchSideResult(
-    {
-      id: input.winnerSide.id,
-      result: "won",
-      isWinner: true,
-      metadata: { result_review_id: input.reviewId, decision: input.decision }
-    },
-    client
-  );
+  const loserSide = input.penalizedSide ?? (
+    await tournamentQueries.listMatchSidesWithEntries(input.match.id, client)
+  ).find((side) => side.id !== input.winnerSide.id && side.entry_id);
+  const score = parseScoreSummary(input.scoreSummary);
 
-  if (input.penalizedSide) {
+  if (cumulativeTournamentFormats.has(input.tournament.format)) {
+    throw new AppError(
+      "This tournament format uses cumulative scoring. Use the cumulative scoring workflow for placements, score totals, kills, or times instead of winner review.",
+      409,
+      "TOURNAMENT_RESULT_REVIEW_USE_CUMULATIVE_SCORING"
+    );
+  }
+
+  if (input.tournament.format === "single_elimination") {
     await tournamentQueries.updateMatchSideResult(
       {
-        id: input.penalizedSide.id,
-        result: tournamentPenaltyResult(input.decision),
-        isWinner: false,
-        metadata: { result_review_id: input.reviewId, decision: input.decision }
+        id: input.winnerSide.id,
+        result: "won",
+        isWinner: true,
+        score: score?.winnerScore,
+        metadata: {
+          result_claim_id: input.resultClaimId,
+          approved_by_user_id: input.actorUserId,
+          result_review_id: input.reviewId,
+          decision: input.decision
+        }
       },
       client
     );
-  }
-
-  if (input.winnerSide.entry_id) {
+    if (loserSide) {
+      await tournamentQueries.updateMatchSideResult(
+        {
+          id: loserSide.id,
+          result: tournamentPenaltyResult(input.decision),
+          isWinner: false,
+          score: score?.loserScore,
+          metadata: {
+            result_claim_id: input.resultClaimId,
+            approved_by_user_id: input.actorUserId,
+            result_review_id: input.reviewId,
+            decision: input.decision
+          }
+        },
+        client
+      );
+    }
     await tournamentQueries.updateStandingRecord(
       {
-        tournamentId: input.tournamentId,
+        tournamentId: input.tournament.id,
         stageId: input.match.stage_id,
-        entryId: input.winnerSide.entry_id,
+        entryId: input.winnerSide.entry_id!,
         winsDelta: 1,
         pointsDelta: 3,
-        tiebreakers: { admin_confirmed_wins: 1 },
-        metadata: { last_result_review_id: input.reviewId }
+        metadata: { last_result_claim_id: input.resultClaimId, last_result_review_id: input.reviewId }
       },
       client
     );
+    if (loserSide?.entry_id) {
+      await tournamentQueries.updateStandingRecord(
+        {
+          tournamentId: input.tournament.id,
+          stageId: input.match.stage_id,
+          entryId: loserSide.entry_id,
+          lossesDelta: 1,
+          metadata: { last_result_claim_id: input.resultClaimId, last_result_review_id: input.reviewId }
+        },
+        client
+      );
+      await advanceSingleEliminationLoserToBronze(
+        { tournamentId: input.tournament.id, match: input.match, loserSide },
+        client
+      );
+    }
+    await tournamentQueries.updateMatchStatus(
+      {
+        id: input.match.id,
+        status: "completed",
+        completedAt: new Date(),
+        resultSummary: input.scoreSummary ?? `${entryLabel(input.winnerSide)} wins by admin review.`,
+        metadata: {
+          result_claim_id: input.resultClaimId,
+          result_review_id: input.reviewId,
+          decision: input.decision,
+          winner_entry_id: input.winnerSide.entry_id,
+          winner_seed: input.winnerSide.seed ?? null,
+          bracket_format: "single_elimination",
+          score_summary: score?.raw ?? input.scoreSummary ?? null
+        }
+      },
+      client
+    );
+    const advancement = await advanceSingleEliminationWinner(
+      {
+        tournamentId: input.tournament.id,
+        match: input.match,
+        winnerSide: input.winnerSide,
+        reason: `admin_${input.decision}`,
+        actorUserId: input.actorUserId
+      },
+      client
+    );
+    await tournamentQueries.createStateEvent(
+      {
+        tournamentId: input.tournament.id,
+        fromStatus: input.tournament.status,
+        toStatus: input.tournament.status,
+        actorUserId: input.actorUserId,
+        reason: "single_elimination_match_advanced",
+        metadata: {
+          tournament_match_id: input.match.id,
+          match_room_id: input.match.match_room_id,
+          result_claim_id: input.resultClaimId,
+          result_review_id: input.reviewId,
+          winner_entry_id: input.winnerSide.entry_id,
+          loser_entry_id: loserSide?.entry_id ?? null,
+          advanced: advancement.advanced,
+          completed_tournament_path: advancement.completedTournament,
+          sync_reason: "admin_review_without_linked_room"
+        }
+      },
+      client
+    );
+    return;
   }
 
-  if (input.penalizedSide?.entry_id) {
-    await tournamentQueries.updateStandingRecord(
+  if (input.tournament.format === "double_elimination") {
+    await tournamentQueries.updateMatchSideResult(
       {
-        tournamentId: input.tournamentId,
-        stageId: input.match.stage_id,
-        entryId: input.penalizedSide.entry_id,
-        lossesDelta: 1,
-        tiebreakers: { [tournamentPenaltyResult(input.decision)]: 1 },
-        metadata: { last_result_review_id: input.reviewId }
+        id: input.winnerSide.id,
+        result: "won",
+        isWinner: true,
+        score: score?.winnerScore,
+        metadata: {
+          result_claim_id: input.resultClaimId,
+          approved_by_user_id: input.actorUserId,
+          result_review_id: input.reviewId,
+          decision: input.decision
+        }
       },
       client
     );
+    if (loserSide) {
+      await tournamentQueries.updateMatchSideResult(
+        {
+          id: loserSide.id,
+          result: tournamentPenaltyResult(input.decision),
+          isWinner: false,
+          score: score?.loserScore,
+          metadata: {
+            result_claim_id: input.resultClaimId,
+            approved_by_user_id: input.actorUserId,
+            result_review_id: input.reviewId,
+            decision: input.decision
+          }
+        },
+        client
+      );
+    }
+    await tournamentQueries.updateStandingRecord(
+      {
+        tournamentId: input.tournament.id,
+        stageId: input.match.stage_id,
+        entryId: input.winnerSide.entry_id!,
+        winsDelta: 1,
+        pointsDelta: 3,
+        metadata: { last_result_claim_id: input.resultClaimId, last_result_review_id: input.reviewId }
+      },
+      client
+    );
+    if (loserSide?.entry_id) {
+      await tournamentQueries.updateStandingRecord(
+        {
+          tournamentId: input.tournament.id,
+          stageId: input.match.stage_id,
+          entryId: loserSide.entry_id,
+          lossesDelta: 1,
+          metadata: { last_result_claim_id: input.resultClaimId, last_result_review_id: input.reviewId }
+        },
+        client
+      );
+    }
+    await tournamentQueries.updateMatchStatus(
+      {
+        id: input.match.id,
+        status: "completed",
+        completedAt: new Date(),
+        resultSummary: input.scoreSummary ?? `${entryLabel(input.winnerSide)} wins by admin review.`,
+        metadata: {
+          result_claim_id: input.resultClaimId,
+          result_review_id: input.reviewId,
+          decision: input.decision,
+          winner_entry_id: input.winnerSide.entry_id,
+          winner_seed: input.winnerSide.seed ?? null,
+          bracket_format: "double_elimination",
+          score_summary: score?.raw ?? input.scoreSummary ?? null
+        }
+      },
+      client
+    );
+    const winnerAdvancement = await advanceDoubleEliminationWinner(
+      {
+        tournamentId: input.tournament.id,
+        match: input.match,
+        winnerSide: input.winnerSide,
+        loserSide,
+        reason: `admin_${input.decision}`,
+        actorUserId: input.actorUserId
+      },
+      client
+    );
+    const loserAdvancement =
+      input.match.bracket_path === "grand_final:m1" && winnerAdvancement.resetRequired
+        ? { advanced: false, eliminated: false }
+        : await advanceDoubleEliminationLoser(
+            {
+              tournamentId: input.tournament.id,
+              match: input.match,
+              loserSide,
+              reason: `admin_${input.decision}_loss`,
+              actorUserId: input.actorUserId
+            },
+            client
+          );
+    await tournamentQueries.createStateEvent(
+      {
+        tournamentId: input.tournament.id,
+        fromStatus: input.tournament.status,
+        toStatus: input.tournament.status,
+        actorUserId: input.actorUserId,
+        reason: winnerAdvancement.resetRequired
+          ? "double_elimination_grand_final_reset_required"
+          : "double_elimination_match_advanced",
+        metadata: {
+          tournament_match_id: input.match.id,
+          match_room_id: input.match.match_room_id,
+          result_claim_id: input.resultClaimId,
+          result_review_id: input.reviewId,
+          winner_entry_id: input.winnerSide.entry_id,
+          loser_entry_id: loserSide?.entry_id ?? null,
+          winner_advanced: winnerAdvancement.advanced,
+          loser_advanced: loserAdvancement.advanced,
+          loser_eliminated: loserAdvancement.eliminated,
+          reset_required: winnerAdvancement.resetRequired,
+          completed_tournament_path: winnerAdvancement.completedTournament,
+          sync_reason: "admin_review_without_linked_room"
+        }
+      },
+      client
+    );
+    return;
   }
+
+  if (["round_robin", "league", "season"].includes(input.tournament.format)) {
+    if (!loserSide?.entry_id) {
+      throw new AppError("Round-robin results require two tournament entrants.", 409, "TOURNAMENT_ROUND_ROBIN_SIDE_MISSING");
+    }
+    const standings = await tournamentQueries.listStageStandingsForUpdate(
+      { tournamentId: input.tournament.id, stageId: input.match.stage_id },
+      client
+    );
+    const standingsByEntry = new Map(standings.map((standing) => [standing.entry_id, standing]));
+    const winPoints = pointsSetting(input.tournament.settings ?? {}, "win_points", 3);
+    await tournamentQueries.updateMatchSideResult(
+      {
+        id: input.winnerSide.id,
+        result: "won",
+        isWinner: true,
+        score: score?.winnerScore,
+        metadata: {
+          result_claim_id: input.resultClaimId,
+          approved_by_user_id: input.actorUserId,
+          result_review_id: input.reviewId,
+          decision: input.decision
+        }
+      },
+      client
+    );
+    await tournamentQueries.updateMatchSideResult(
+      {
+        id: loserSide.id,
+        result: tournamentPenaltyResult(input.decision),
+        isWinner: false,
+        score: score?.loserScore,
+        metadata: {
+          result_claim_id: input.resultClaimId,
+          approved_by_user_id: input.actorUserId,
+          result_review_id: input.reviewId,
+          decision: input.decision
+        }
+      },
+      client
+    );
+    await updateRoundRobinStandingForResult(
+      {
+        tournamentId: input.tournament.id,
+        stageId: input.match.stage_id,
+        entrySide: input.winnerSide,
+        opponentSide: loserSide,
+        result: "win",
+        scoreFor: score?.winnerScore ?? null,
+        scoreAgainst: score?.loserScore ?? null,
+        points: winPoints,
+        resultClaimId: input.resultClaimId
+      },
+      standingsByEntry,
+      client
+    );
+    await updateRoundRobinStandingForResult(
+      {
+        tournamentId: input.tournament.id,
+        stageId: input.match.stage_id,
+        entrySide: loserSide,
+        opponentSide: input.winnerSide,
+        result: "loss",
+        scoreFor: score?.loserScore ?? null,
+        scoreAgainst: score?.winnerScore ?? null,
+        points: pointsSetting(input.tournament.settings ?? {}, "loss_points", 0),
+        resultClaimId: input.resultClaimId
+      },
+      standingsByEntry,
+      client
+    );
+    await tournamentQueries.updateMatchStatus(
+      {
+        id: input.match.id,
+        status: "completed",
+        completedAt: new Date(),
+        resultSummary: input.scoreSummary ?? `${entryLabel(input.winnerSide)} wins by admin review.`,
+        metadata: {
+          result_claim_id: input.resultClaimId,
+          result_review_id: input.reviewId,
+          decision: input.decision,
+          winner_entry_id: input.winnerSide.entry_id,
+          bracket_format: "round_robin",
+          score_summary: score?.raw ?? input.scoreSummary ?? null
+        }
+      },
+      client
+    );
+    await rerankRoundRobinStandings(
+      {
+        tournamentId: input.tournament.id,
+        stageId: input.match.stage_id,
+        settings: input.tournament.settings ?? {}
+      },
+      client
+    );
+    const seasonCompletion = await maybeCompleteLeagueSeason(
+      {
+        tournamentId: input.tournament.id,
+        tournamentStatus: input.tournament.status,
+        format: input.tournament.format,
+        stageId: input.match.stage_id,
+        roundId: input.match.round_id,
+        actorUserId: input.actorUserId,
+        resultClaimId: input.resultClaimId
+      },
+      client
+    );
+    await tournamentQueries.createStateEvent(
+      {
+        tournamentId: input.tournament.id,
+        fromStatus: seasonCompletion.fromStatus ?? input.tournament.status,
+        toStatus: seasonCompletion.toStatus ?? input.tournament.status,
+        actorUserId: input.actorUserId,
+        reason: seasonCompletion.completed ? `${input.tournament.format}_completed` : `${input.tournament.format}_table_updated`,
+        metadata: {
+          tournament_match_id: input.match.id,
+          match_room_id: input.match.match_room_id,
+          result_claim_id: input.resultClaimId,
+          result_review_id: input.reviewId,
+          winner_entry_id: input.winnerSide.entry_id,
+          loser_entry_id: loserSide.entry_id,
+          win_points: winPoints,
+          tie_breakers: input.tournament.settings?.tie_breakers ?? null,
+          season_completion: seasonCompletion,
+          sync_reason: "admin_review_without_linked_room"
+        }
+      },
+      client
+    );
+    return;
+  }
+
+  if (input.tournament.format === "swiss") {
+    if (!loserSide?.entry_id) {
+      throw new AppError("Swiss results require two tournament entrants.", 409, "TOURNAMENT_SWISS_SIDE_MISSING");
+    }
+    const settings = input.tournament.settings ?? {};
+    const standings = await tournamentQueries.listStageStandingsForUpdate(
+      { tournamentId: input.tournament.id, stageId: input.match.stage_id },
+      client
+    );
+    const standingsByEntry = new Map(standings.map((standing) => [standing.entry_id, standing]));
+    await tournamentQueries.updateMatchSideResult(
+      {
+        id: input.winnerSide.id,
+        result: "won",
+        isWinner: true,
+        score: score?.winnerScore,
+        metadata: {
+          result_claim_id: input.resultClaimId,
+          approved_by_user_id: input.actorUserId,
+          result_review_id: input.reviewId,
+          decision: input.decision,
+          swiss_result: true
+        }
+      },
+      client
+    );
+    await tournamentQueries.updateMatchSideResult(
+      {
+        id: loserSide.id,
+        result: tournamentPenaltyResult(input.decision),
+        isWinner: false,
+        score: score?.loserScore,
+        metadata: {
+          result_claim_id: input.resultClaimId,
+          approved_by_user_id: input.actorUserId,
+          result_review_id: input.reviewId,
+          decision: input.decision,
+          swiss_result: true
+        }
+      },
+      client
+    );
+    await updateRoundRobinStandingForResult(
+      {
+        tournamentId: input.tournament.id,
+        stageId: input.match.stage_id,
+        entrySide: input.winnerSide,
+        opponentSide: loserSide,
+        result: "win",
+        scoreFor: score?.winnerScore ?? null,
+        scoreAgainst: score?.loserScore ?? null,
+        points: pointsSetting(settings, "win_points", 3),
+        resultClaimId: input.resultClaimId
+      },
+      standingsByEntry,
+      client
+    );
+    await updateRoundRobinStandingForResult(
+      {
+        tournamentId: input.tournament.id,
+        stageId: input.match.stage_id,
+        entrySide: loserSide,
+        opponentSide: input.winnerSide,
+        result: "loss",
+        scoreFor: score?.loserScore ?? null,
+        scoreAgainst: score?.winnerScore ?? null,
+        points: pointsSetting(settings, "loss_points", 0),
+        resultClaimId: input.resultClaimId
+      },
+      standingsByEntry,
+      client
+    );
+    await tournamentQueries.updateMatchStatus(
+      {
+        id: input.match.id,
+        status: "completed",
+        completedAt: new Date(),
+        resultSummary: input.scoreSummary ?? `${entryLabel(input.winnerSide)} wins by admin review.`,
+        metadata: {
+          result_claim_id: input.resultClaimId,
+          result_review_id: input.reviewId,
+          decision: input.decision,
+          winner_entry_id: input.winnerSide.entry_id,
+          bracket_format: "swiss",
+          score_summary: score?.raw ?? input.scoreSummary ?? null
+        }
+      },
+      client
+    );
+    await rerankSwissStandings(
+      {
+        tournamentId: input.tournament.id,
+        stageId: input.match.stage_id,
+        settings
+      },
+      client
+    );
+    const nextRound = await maybeGenerateNextSwissRound(
+      {
+        tournamentId: input.tournament.id,
+        stageId: input.match.stage_id,
+        currentRoundId: input.match.round_id,
+        settings,
+        actorUserId: input.actorUserId
+      },
+      client
+    );
+    await tournamentQueries.createStateEvent(
+      {
+        tournamentId: input.tournament.id,
+        fromStatus: input.tournament.status,
+        toStatus: input.tournament.status,
+        actorUserId: input.actorUserId,
+        reason: nextRound.generated ? "swiss_round_completed_next_pairings_generated" : "swiss_table_updated",
+        metadata: {
+          tournament_match_id: input.match.id,
+          match_room_id: input.match.match_room_id,
+          result_claim_id: input.resultClaimId,
+          result_review_id: input.reviewId,
+          winner_entry_id: input.winnerSide.entry_id,
+          loser_entry_id: loserSide.entry_id,
+          next_round: nextRound,
+          sync_reason: "admin_review_without_linked_room"
+        }
+      },
+      client
+    );
+    return;
+  }
+
+  if (input.tournament.format === "group_stage_playoffs") {
+    if (!loserSide?.entry_id) {
+      throw new AppError("Group-stage playoff results require two tournament entrants.", 409, "TOURNAMENT_GROUP_STAGE_SIDE_MISSING");
+    }
+    const stage = await tournamentQueries.findStageForUpdate(input.match.stage_id, client);
+    if (!stage) throw new AppError("Tournament stage was not found.", 404, "TOURNAMENT_STAGE_NOT_FOUND");
+    await tournamentQueries.updateMatchSideResult(
+      {
+        id: input.winnerSide.id,
+        result: "won",
+        isWinner: true,
+        score: score?.winnerScore,
+        metadata: {
+          result_claim_id: input.resultClaimId,
+          approved_by_user_id: input.actorUserId,
+          result_review_id: input.reviewId,
+          decision: input.decision,
+          group_stage_playoffs_result: true
+        }
+      },
+      client
+    );
+    await tournamentQueries.updateMatchSideResult(
+      {
+        id: loserSide.id,
+        result: tournamentPenaltyResult(input.decision),
+        isWinner: false,
+        score: score?.loserScore,
+        metadata: {
+          result_claim_id: input.resultClaimId,
+          approved_by_user_id: input.actorUserId,
+          result_review_id: input.reviewId,
+          decision: input.decision,
+          group_stage_playoffs_result: true
+        }
+      },
+      client
+    );
+    await tournamentQueries.updateMatchStatus(
+      {
+        id: input.match.id,
+        status: "completed",
+        completedAt: new Date(),
+        resultSummary: input.scoreSummary ?? `${entryLabel(input.winnerSide)} wins by admin review.`,
+        metadata: {
+          result_claim_id: input.resultClaimId,
+          result_review_id: input.reviewId,
+          decision: input.decision,
+          winner_entry_id: input.winnerSide.entry_id,
+          winner_seed: input.winnerSide.seed ?? null,
+          bracket_format: "group_stage_playoffs",
+          stage_type: stage.stage_type,
+          score_summary: score?.raw ?? input.scoreSummary ?? null
+        }
+      },
+      client
+    );
+    if (stage.stage_type === "group") {
+      const standings = await tournamentQueries.listStageStandingsForUpdate(
+        { tournamentId: input.tournament.id, stageId: stage.id },
+        client
+      );
+      const standingsByEntry = new Map(standings.map((standing) => [standing.entry_id, standing]));
+      await updateRoundRobinStandingForResult(
+        {
+          tournamentId: input.tournament.id,
+          stageId: stage.id,
+          entrySide: input.winnerSide,
+          opponentSide: loserSide,
+          result: "win",
+          scoreFor: score?.winnerScore ?? null,
+          scoreAgainst: score?.loserScore ?? null,
+          points: pointsSetting(stage.settings, "win_points", pointsSetting(input.tournament.settings ?? {}, "win_points", 3)),
+          resultClaimId: input.resultClaimId
+        },
+        standingsByEntry,
+        client
+      );
+      await updateRoundRobinStandingForResult(
+        {
+          tournamentId: input.tournament.id,
+          stageId: stage.id,
+          entrySide: loserSide,
+          opponentSide: input.winnerSide,
+          result: "loss",
+          scoreFor: score?.loserScore ?? null,
+          scoreAgainst: score?.winnerScore ?? null,
+          points: pointsSetting(stage.settings, "loss_points", pointsSetting(input.tournament.settings ?? {}, "loss_points", 0)),
+          resultClaimId: input.resultClaimId
+        },
+        standingsByEntry,
+        client
+      );
+      await rerankRoundRobinStandings(
+        {
+          tournamentId: input.tournament.id,
+          stageId: stage.id,
+          settings: stage.settings
+        },
+        client
+      );
+      const playoffPopulation = await populateGroupPlayoffsIfReady(
+        { tournamentId: input.tournament.id, actorUserId: input.actorUserId, reason: "group_match_result_approved" },
+        client
+      );
+      await tournamentQueries.createStateEvent(
+        {
+          tournamentId: input.tournament.id,
+          fromStatus: input.tournament.status,
+          toStatus: input.tournament.status,
+          actorUserId: input.actorUserId,
+          reason: playoffPopulation.populated ? "group_stage_completed_playoffs_populated" : "group_stage_table_updated",
+          metadata: {
+            tournament_match_id: input.match.id,
+            match_room_id: input.match.match_room_id,
+            result_claim_id: input.resultClaimId,
+            result_review_id: input.reviewId,
+            winner_entry_id: input.winnerSide.entry_id,
+            loser_entry_id: loserSide.entry_id,
+            playoff_population: playoffPopulation,
+            sync_reason: "admin_review_without_linked_room"
+          }
+        },
+        client
+      );
+      return;
+    }
+
+    const winnerAdvancement = await advancePlayoffWinner(
+      {
+        tournamentId: input.tournament.id,
+        match: input.match,
+        winnerSide: input.winnerSide,
+        reason: "group_playoff_result_approved",
+        actorUserId: input.actorUserId
+      },
+      client
+    );
+    await tournamentQueries.updateStandingRecord(
+      {
+        tournamentId: input.tournament.id,
+        stageId: stage.id,
+        entryId: input.winnerSide.entry_id!,
+        winsDelta: 1,
+        pointsDelta: 3,
+        metadata: { last_result_claim_id: input.resultClaimId, playoff_result: true, last_result_review_id: input.reviewId }
+      },
+      client
+    );
+    await tournamentQueries.updateStandingRecord(
+      {
+        tournamentId: input.tournament.id,
+        stageId: stage.id,
+        entryId: loserSide.entry_id,
+        lossesDelta: 1,
+        metadata: { last_result_claim_id: input.resultClaimId, playoff_result: true, last_result_review_id: input.reviewId }
+      },
+      client
+    );
+    await tournamentQueries.createStateEvent(
+      {
+        tournamentId: input.tournament.id,
+        fromStatus: input.tournament.status,
+        toStatus: input.tournament.status,
+        actorUserId: input.actorUserId,
+        reason: "group_stage_playoff_match_advanced",
+        metadata: {
+          tournament_match_id: input.match.id,
+          match_room_id: input.match.match_room_id,
+          result_claim_id: input.resultClaimId,
+          result_review_id: input.reviewId,
+          winner_entry_id: input.winnerSide.entry_id,
+          loser_entry_id: loserSide.entry_id,
+          advanced: winnerAdvancement.advanced,
+          completed_playoff_path: winnerAdvancement.completedPlayoff,
+          sync_reason: "admin_review_without_linked_room"
+        }
+      },
+      client
+    );
+    return;
+  }
+
+  throw new AppError(
+    "This tournament format does not support winner-based result review.",
+    409,
+    "TOURNAMENT_RESULT_REVIEW_FORMAT_UNSUPPORTED"
+  );
 }
 
 export const tournamentService = {
@@ -5317,6 +5975,13 @@ export const tournamentService = {
         ?? (penalizedSide ? entrantSides.find((side) => side.entry_id && side.entry_id !== penalizedSide.entry_id) : undefined);
       const needsWinner = ["confirm_score", "forfeit_entry", "no_show_entry", "disqualify_entry"].includes(input.decision);
       const needsPenalty = ["forfeit_entry", "no_show_entry", "disqualify_entry"].includes(input.decision);
+      if (needsWinner && cumulativeTournamentFormats.has(tournament.format)) {
+        throw new AppError(
+          "This tournament format uses cumulative scoring. Apply placements, score totals, kills, or times through cumulative scoring instead of winner review.",
+          409,
+          "TOURNAMENT_RESULT_REVIEW_USE_CUMULATIVE_SCORING"
+        );
+      }
       if (needsWinner && !derivedWinnerSide?.entry_id) {
         throw new AppError("A winning entry is required for this tournament result decision.", 400, "TOURNAMENT_WINNER_REQUIRED");
       }
@@ -5325,6 +5990,33 @@ export const tournamentService = {
       }
       if (winnerSide?.entry_id && penalizedSide?.entry_id && winnerSide.entry_id === penalizedSide.entry_id) {
         throw new AppError("Winning and penalized entries must be different.", 400, "TOURNAMENT_REVIEW_ENTRY_CONFLICT");
+      }
+      if (input.resultClaimId) {
+        if (!match.match_room_id) {
+          throw new AppError(
+            "A linked room result claim can only be attached when this tournament match is connected to a match room.",
+            409,
+            "TOURNAMENT_RESULT_CLAIM_ROOM_REQUIRED"
+          );
+        }
+        const linkedClaim = await resultQueries.findClaimForUpdate(input.resultClaimId, client);
+        if (!linkedClaim) {
+          throw new AppError("Linked room result claim was not found.", 404, "TOURNAMENT_RESULT_CLAIM_NOT_FOUND");
+        }
+        if (linkedClaim.match_room_id !== match.match_room_id) {
+          throw new AppError(
+            "Linked room result claim does not belong to this tournament match room.",
+            409,
+            "TOURNAMENT_RESULT_CLAIM_MISMATCH"
+          );
+        }
+        if (["admin_approved", "admin_rejected", "withdrawn"].includes(linkedClaim.status)) {
+          throw new AppError(
+            "Linked room result claim is already closed and cannot be reviewed again from tournament ops.",
+            409,
+            "TOURNAMENT_RESULT_CLAIM_CLOSED"
+          );
+        }
       }
 
       const review = await tournamentQueries.createMatchResultReview(
@@ -5386,22 +6078,15 @@ export const tournamentService = {
         if (!synced.applied) {
           await applyGenericTournamentMatchDecision(
             {
-              tournamentId: tournament.id,
+              tournament,
               match,
               winnerSide: derivedWinnerSide,
               penalizedSide,
               decision: input.decision,
-              reviewId: review.id
-            },
-            client
-          );
-          await tournamentQueries.updateMatchStatus(
-            {
-              id: match.id,
-              status: "completed",
-              completedAt: new Date(),
-              resultSummary: input.scoreSummary ?? `${entryLabel(derivedWinnerSide)} wins by admin review.`,
-              metadata: { result_review_id: review.id, decision: input.decision, sync_reason: synced.reason ?? "not_synced" }
+              reviewId: review.id,
+              actorUserId: input.actor.id,
+              resultClaimId: input.resultClaimId ?? review.id,
+              scoreSummary: input.scoreSummary
             },
             client
           );
@@ -6459,8 +7144,7 @@ export const tournamentService = {
 
       const tournament = await tournamentQueries.findByIdForUpdate(input.tournamentId, client);
       if (!tournament) throw new AppError("Tournament was not found.", 404, "TOURNAMENT_NOT_FOUND");
-      const cumulativeFormats: TournamentFormat[] = ["free_for_all", "leaderboard", "race", "time_trial", "grand_prix"];
-      if (!cumulativeFormats.includes(tournament.format)) {
+      if (!cumulativeTournamentFormats.has(tournament.format)) {
         throw new AppError("This tournament format does not use cumulative scoring.", 409, "TOURNAMENT_NOT_CUMULATIVE");
       }
 
