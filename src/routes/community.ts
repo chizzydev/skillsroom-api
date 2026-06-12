@@ -1,15 +1,22 @@
 import { Router } from "express";
 import { communityController } from "../controllers/communityController.js";
 import { requireAuth } from "../middleware/requireAuth.js";
+import { chatMessageMutationLimiter } from "../middleware/rateLimiter.js";
 import { requireRole } from "../middleware/requireRole.js";
 import { validateRequest } from "../middleware/validateRequest.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import {
   announcementParamsSchema,
   announcementQuerySchema,
+  chatChannelParamsSchema,
+  chatMessageParamsSchema,
+  chatMessageQuerySchema,
+  chatTypingSchema,
   clanParamsSchema,
   clanQuerySchema,
+  createChatChannelSchema,
   createAnnouncementSchema,
+  createDmRequestSchema,
   createLivestreamSchema,
   createFeedItemSchema,
   createRoomInviteSchema,
@@ -20,11 +27,23 @@ import {
   leaderboardQuerySchema,
   livestreamParamsSchema,
   livestreamQuerySchema,
+  markChatReadSchema,
   matchWinnerParamsSchema,
+  dmRequestParamsSchema,
   notificationParamsSchema,
   notificationQuerySchema,
   realtimeStreamQuerySchema,
+  pinChatMessageSchema,
+  reactChatMessageSchema,
+  moderateChatMessageSchema,
+  muteChatMemberSchema,
   respondInviteSchema,
+  respondDmRequestSchema,
+  reportChatUserSchema,
+  reportChatMessageSchema,
+  sendChatMessageSchema,
+  systemChatMessageSchema,
+  chatUserTargetSchema,
   tournamentWinnerParamsSchema,
   updateAnnouncementSchema,
   updateLivestreamSchema,
@@ -39,6 +58,143 @@ communityRouter.get(
   requireAuth,
   validateRequest({ query: realtimeStreamQuerySchema }),
   asyncHandler(communityController.realtimeStream)
+);
+communityRouter.get("/channels", requireAuth, asyncHandler(communityController.chatChannels));
+communityRouter.post(
+  "/channels",
+  requireAuth,
+  requireRole("moderator"),
+  validateRequest({ body: createChatChannelSchema }),
+  asyncHandler(communityController.createChatChannel)
+);
+communityRouter.get(
+  "/chat-moderation",
+  requireAuth,
+  requireRole("support"),
+  asyncHandler(communityController.chatModerationQueue)
+);
+communityRouter.get(
+  "/dm-abuse",
+  requireAuth,
+  requireRole("support"),
+  asyncHandler(communityController.dmAbuse)
+);
+communityRouter.get("/dm-requests", requireAuth, asyncHandler(communityController.dmRequests));
+communityRouter.post(
+  "/dm-requests",
+  requireAuth,
+  validateRequest({ body: createDmRequestSchema }),
+  asyncHandler(communityController.createDmRequest)
+);
+communityRouter.post(
+  "/dm-requests/:requestId/respond",
+  requireAuth,
+  validateRequest({ params: dmRequestParamsSchema, body: respondDmRequestSchema }),
+  asyncHandler(communityController.respondDmRequest)
+);
+communityRouter.post(
+  "/users/block",
+  requireAuth,
+  validateRequest({ body: chatUserTargetSchema }),
+  asyncHandler(communityController.blockChatUser)
+);
+communityRouter.post(
+  "/users/report",
+  requireAuth,
+  validateRequest({ body: reportChatUserSchema }),
+  asyncHandler(communityController.reportChatUser)
+);
+communityRouter.get(
+  "/channels/:channelIdOrSlug/messages",
+  requireAuth,
+  validateRequest({ params: chatChannelParamsSchema, query: chatMessageQuerySchema }),
+  asyncHandler(communityController.chatMessages)
+);
+communityRouter.get(
+  "/channels/:channelIdOrSlug/presence",
+  requireAuth,
+  validateRequest({ params: chatChannelParamsSchema }),
+  asyncHandler(communityController.chatPresence)
+);
+communityRouter.post(
+  "/channels/:channelIdOrSlug/heartbeat",
+  requireAuth,
+  validateRequest({ params: chatChannelParamsSchema }),
+  asyncHandler(communityController.chatHeartbeat)
+);
+communityRouter.post(
+  "/channels/:channelIdOrSlug/typing",
+  requireAuth,
+  validateRequest({ params: chatChannelParamsSchema, body: chatTypingSchema }),
+  asyncHandler(communityController.chatTyping)
+);
+communityRouter.post(
+  "/channels/:channelIdOrSlug/read",
+  requireAuth,
+  validateRequest({ params: chatChannelParamsSchema, body: markChatReadSchema }),
+  asyncHandler(communityController.markChatRead)
+);
+communityRouter.post(
+  "/channels/:channelIdOrSlug/messages",
+  requireAuth,
+  chatMessageMutationLimiter,
+  validateRequest({ params: chatChannelParamsSchema, body: sendChatMessageSchema }),
+  asyncHandler(communityController.sendChatMessage)
+);
+communityRouter.post(
+  "/channels/:channelIdOrSlug/system-messages",
+  requireAuth,
+  requireRole("support"),
+  validateRequest({ params: chatChannelParamsSchema, body: systemChatMessageSchema }),
+  asyncHandler(communityController.createSystemChatMessage)
+);
+communityRouter.post(
+  "/channels/:channelIdOrSlug/messages/:messageId/reactions",
+  requireAuth,
+  chatMessageMutationLimiter,
+  validateRequest({ params: chatMessageParamsSchema, body: reactChatMessageSchema }),
+  asyncHandler(communityController.reactChatMessage)
+);
+communityRouter.post(
+  "/channels/:channelIdOrSlug/messages/:messageId/pin",
+  requireAuth,
+  requireRole("moderator"),
+  validateRequest({ params: chatMessageParamsSchema, body: pinChatMessageSchema }),
+  asyncHandler(communityController.pinChatMessage)
+);
+communityRouter.post(
+  "/channels/:channelIdOrSlug/messages/:messageId/unpin",
+  requireAuth,
+  requireRole("moderator"),
+  validateRequest({ params: chatMessageParamsSchema }),
+  asyncHandler(communityController.unpinChatMessage)
+);
+communityRouter.post(
+  "/channels/:channelIdOrSlug/messages/:messageId/report",
+  requireAuth,
+  validateRequest({ params: chatMessageParamsSchema, body: reportChatMessageSchema }),
+  asyncHandler(communityController.reportChatMessage)
+);
+communityRouter.post(
+  "/channels/:channelIdOrSlug/messages/:messageId/hide",
+  requireAuth,
+  requireRole("moderator"),
+  validateRequest({ params: chatMessageParamsSchema, body: moderateChatMessageSchema }),
+  asyncHandler(communityController.hideChatMessage)
+);
+communityRouter.post(
+  "/channels/:channelIdOrSlug/messages/:messageId/delete",
+  requireAuth,
+  requireRole("moderator"),
+  validateRequest({ params: chatMessageParamsSchema, body: moderateChatMessageSchema }),
+  asyncHandler(communityController.deleteChatMessage)
+);
+communityRouter.post(
+  "/channels/:channelIdOrSlug/members/mute",
+  requireAuth,
+  requireRole("moderator"),
+  validateRequest({ params: chatChannelParamsSchema, body: muteChatMemberSchema }),
+  asyncHandler(communityController.muteChatMember)
 );
 communityRouter.get("/feed", requireAuth, asyncHandler(communityController.feed));
 communityRouter.get("/referrals/me", requireAuth, asyncHandler(communityController.myReferrals));

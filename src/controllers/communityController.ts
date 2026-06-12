@@ -1,4 +1,5 @@
 import type { Request, Response } from "express";
+import { communityMessagingService } from "../services/communityMessagingService.js";
 import { communityService } from "../services/communityService.js";
 import { realtimeEventService } from "../services/realtimeEventService.js";
 import type { NotificationStatus, RoomInviteStatus } from "../types/domain.js";
@@ -70,6 +71,203 @@ export const communityController = {
 
   socialProof: async (_req: Request, res: Response) => {
     res.json(ok(await communityService.socialProof()));
+  },
+
+  chatChannels: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.listChannels(requireUser(req))));
+  },
+
+  createChatChannel: async (req: Request, res: Response) => {
+    const result = await communityMessagingService.createChannel(requireUser(req), {
+      channelType: req.body.channel_type,
+      title: req.body.title,
+      slug: req.body.slug,
+      description: req.body.description,
+      visibility: req.body.visibility,
+      gameId: req.body.game_id,
+      gameSlug: req.body.game_slug,
+      tournamentId: req.body.tournament_id,
+      matchRoomId: req.body.match_room_id
+    });
+    res.status(201).json(ok(result));
+  },
+
+  chatMessages: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.listMessages(
+      requireUser(req),
+      requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
+      {
+        before: req.query.before as string | undefined,
+        after: req.query.after as string | undefined,
+        limit: req.query.limit ? Number(req.query.limit) : undefined
+      }
+    )));
+  },
+
+  chatPresence: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.presence(
+      requireUser(req),
+      requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug")
+    )));
+  },
+
+  chatHeartbeat: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.heartbeat(
+      requireUser(req),
+      requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug")
+    )));
+  },
+
+  chatTyping: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.setTyping(
+      requireUser(req),
+      requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
+      req.body.is_typing
+    )));
+  },
+
+  markChatRead: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.markRead(
+      requireUser(req),
+      requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
+      req.body.message_id
+    )));
+  },
+
+  createDmRequest: async (req: Request, res: Response) => {
+    res.status(201).json(ok(await communityMessagingService.createDmRequest(requireUser(req), {
+      recipientUserId: req.body.recipient_user_id,
+      recipientUsername: req.body.recipient_username,
+      introMessage: req.body.intro_message
+    })));
+  },
+
+  dmRequests: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.listDmRequests(requireUser(req))));
+  },
+
+  respondDmRequest: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.respondDmRequest(
+      requireUser(req),
+      requiredParam(req.params.requestId, "requestId"),
+      req.body.response
+    )));
+  },
+
+  blockChatUser: async (req: Request, res: Response) => {
+    res.status(201).json(ok(await communityMessagingService.blockUser(requireUser(req), {
+      userId: req.body.user_id,
+      username: req.body.username,
+      reason: req.body.reason
+    })));
+  },
+
+  reportChatUser: async (req: Request, res: Response) => {
+    res.status(201).json(ok(await communityMessagingService.reportUser(requireUser(req), {
+      userId: req.body.user_id,
+      username: req.body.username,
+      reason: req.body.reason
+    })));
+  },
+
+  dmAbuse: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.adminDmAbuse(requireUser(req))));
+  },
+
+  sendChatMessage: async (req: Request, res: Response) => {
+    const result = await communityMessagingService.sendMessage(
+      requireUser(req),
+      requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
+      {
+        body: req.body.body,
+        clientMessageId: req.body.client_message_id,
+        replyToMessageId: req.body.reply_to_message_id
+      }
+    );
+    res.status(201).json(ok(result));
+  },
+
+  reactChatMessage: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.reactToMessage(
+      requireUser(req),
+      requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
+      requiredParam(req.params.messageId, "messageId"),
+      { reaction: req.body.reaction }
+    )));
+  },
+
+  pinChatMessage: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.pinMessage(
+      requireUser(req),
+      requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
+      requiredParam(req.params.messageId, "messageId"),
+      { reason: req.body.reason }
+    )));
+  },
+
+  unpinChatMessage: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.unpinMessage(
+      requireUser(req),
+      requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
+      requiredParam(req.params.messageId, "messageId")
+    )));
+  },
+
+  createSystemChatMessage: async (req: Request, res: Response) => {
+    const result = await communityMessagingService.createSystemMessage(
+      requireUser(req),
+      requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
+      {
+        body: req.body.body,
+        systemType: req.body.system_type,
+        metadata: req.body.metadata
+      }
+    );
+    res.status(201).json(ok(result));
+  },
+
+  reportChatMessage: async (req: Request, res: Response) => {
+    const result = await communityMessagingService.reportMessage(
+      requireUser(req),
+      requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
+      requiredParam(req.params.messageId, "messageId"),
+      { reason: req.body.reason }
+    );
+    res.status(201).json(ok(result));
+  },
+
+  chatModerationQueue: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.listModerationQueue(requireUser(req))));
+  },
+
+  hideChatMessage: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.hideMessage(
+      requireUser(req),
+      requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
+      requiredParam(req.params.messageId, "messageId"),
+      req.body.reason
+    )));
+  },
+
+  deleteChatMessage: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.deleteMessage(
+      requireUser(req),
+      requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
+      requiredParam(req.params.messageId, "messageId"),
+      req.body.reason
+    )));
+  },
+
+  muteChatMember: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.muteMember(
+      requireUser(req),
+      requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
+      {
+        userId: req.body.user_id,
+        durationMinutes: req.body.duration_minutes,
+        reason: req.body.reason
+      }
+    )));
   },
 
   livestreams: async (req: Request, res: Response) => {

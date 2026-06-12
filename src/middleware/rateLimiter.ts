@@ -90,3 +90,16 @@ export const tournamentAdminMutationLimiter = rateLimit({
     }
   }
 });
+
+export const chatMessageMutationLimiter = rateLimit({
+  ...baseLimiterConfig,
+  windowMs: 60_000,
+  limit: 30,
+  message: {
+    ok: false,
+    error: {
+      code: "CHAT_MESSAGE_RATE_LIMITED",
+      message: "Too many chat messages. Please slow down and try again shortly."
+    }
+  }
+});

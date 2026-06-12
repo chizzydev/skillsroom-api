@@ -13,6 +13,122 @@ export const realtimeStreamQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).optional()
 });
 
+export const chatChannelParamsSchema = z.object({
+  channelIdOrSlug: z.string().trim().min(2).max(80).regex(/^[A-Za-z0-9_-]+$/)
+});
+
+export const chatMessageQuerySchema = z.object({
+  before: z.string().datetime({ offset: true }).optional(),
+  after: z.string().datetime({ offset: true }).optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional()
+});
+
+export const sendChatMessageSchema = z.object({
+  body: z.string().trim().min(1).max(1000),
+  client_message_id: z.string().trim().min(8).max(80).regex(/^[A-Za-z0-9:_-]+$/).optional(),
+  reply_to_message_id: z.string().uuid().optional()
+});
+
+export const createChatChannelSchema = z.object({
+  channel_type: z.enum(["game", "tournament", "match_room", "group"]),
+  title: z.string().trim().min(2).max(120).optional(),
+  slug: z.string().trim().min(2).max(80).regex(/^[A-Za-z0-9_-]+$/).optional(),
+  description: z.string().trim().min(2).max(500).optional(),
+  visibility: z.enum(["public", "members", "private"]).optional(),
+  game_id: z.string().uuid().optional(),
+  game_slug: z.string().trim().min(2).max(80).regex(/^[a-z0-9-]+$/).optional(),
+  tournament_id: z.string().uuid().optional(),
+  match_room_id: z.string().uuid().optional()
+}).superRefine((value, ctx) => {
+  if (value.channel_type === "game" && !value.game_id && !value.game_slug) {
+    ctx.addIssue({ code: "custom", path: ["game_slug"], message: "Game channels require a game." });
+  }
+  if (value.channel_type === "tournament" && !value.tournament_id) {
+    ctx.addIssue({ code: "custom", path: ["tournament_id"], message: "Tournament channels require a tournament." });
+  }
+  if (value.channel_type === "match_room" && !value.match_room_id) {
+    ctx.addIssue({ code: "custom", path: ["match_room_id"], message: "Room channels require a match room." });
+  }
+  if (value.channel_type === "group" && !value.title) {
+    ctx.addIssue({ code: "custom", path: ["title"], message: "Community channels require a title." });
+  }
+});
+
+export const chatMessageParamsSchema = chatChannelParamsSchema.extend({
+  messageId: z.string().uuid()
+});
+
+export const reportChatMessageSchema = z.object({
+  reason: z.string().trim().min(3).max(500)
+});
+
+export const moderateChatMessageSchema = z.object({
+  reason: z.string().trim().min(3).max(500)
+});
+
+export const reactChatMessageSchema = z.object({
+  reaction: z.enum(["like", "gg", "fire", "clap", "trophy"])
+});
+
+export const pinChatMessageSchema = z.object({
+  reason: z.string().trim().min(3).max(500).optional()
+});
+
+export const systemChatMessageSchema = z.object({
+  body: z.string().trim().min(1).max(1000),
+  system_type: z.enum(["tournament_win", "room_completed", "announcement"]),
+  metadata: z.record(z.string(), z.unknown()).optional()
+});
+
+export const muteChatMemberSchema = z.object({
+  user_id: z.string().trim().min(2).max(160),
+  duration_minutes: z.coerce.number().int().min(5).max(10080).default(60),
+  reason: z.string().trim().min(3).max(500)
+});
+
+export const chatTypingSchema = z.object({
+  is_typing: z.coerce.boolean().default(true)
+});
+
+export const markChatReadSchema = z.object({
+  message_id: z.string().uuid().optional()
+});
+
+export const createDmRequestSchema = z.object({
+  recipient_user_id: z.string().trim().min(2).max(160).optional(),
+  recipient_username: z.string().trim().min(3).max(24).regex(/^[A-Za-z0-9_]+$/).optional(),
+  intro_message: z.string().trim().min(1).max(500).optional()
+}).refine((value) => value.recipient_user_id || value.recipient_username, {
+  message: "Recipient user id or username is required.",
+  path: ["recipient_username"]
+});
+
+export const dmRequestParamsSchema = z.object({
+  requestId: z.string().uuid()
+});
+
+export const respondDmRequestSchema = z.object({
+  response: z.enum(["accepted", "declined"])
+});
+
+export const chatUserTargetSchema = z.object({
+  user_id: z.string().trim().min(2).max(160).optional(),
+  username: z.string().trim().min(3).max(24).regex(/^[A-Za-z0-9_]+$/).optional(),
+  reason: z.string().trim().min(3).max(500).optional()
+}).refine((value) => value.user_id || value.username, {
+  message: "User id or username is required.",
+  path: ["username"]
+});
+
+export const reportChatUserSchema = z.object({
+  user_id: z.string().trim().min(2).max(160).optional(),
+  username: z.string().trim().min(3).max(24).regex(/^[A-Za-z0-9_]+$/).optional(),
+  reason: z.string().trim().min(3).max(500)
+}).refine((value) => value.user_id || value.username, {
+  message: "User id or username is required.",
+  path: ["username"]
+});
+
 export const notificationParamsSchema = z.object({
   id: z.string().uuid()
 });
