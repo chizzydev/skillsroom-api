@@ -3,6 +3,7 @@ import { adminFundingRouter } from "./adminFunding.js";
 import { adminResultsRouter } from "./adminResults.js";
 import { adminRiskRouter } from "./adminRisk.js";
 import { adminSettlementsRouter } from "./adminSettlements.js";
+import { adminTeamRouter } from "./adminTeam.js";
 import { authRouter } from "./auth.js";
 import { communityRouter } from "./community.js";
 import { evidenceAuditRouter } from "./evidenceAudit.js";
@@ -24,5 +25,6 @@ export function registerRoutes(app: Express) {
   app.use("/admin/funding", adminFundingRouter);
   app.use("/admin/results", adminResultsRouter);
   app.use("/admin/settlements", adminSettlementsRouter);
+  app.use("/admin/team", adminTeamRouter);
   app.use("/admin/risk", adminRiskRouter);
 }
