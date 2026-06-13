@@ -13,6 +13,21 @@ function normalizeOrigin(value?: string) {
   }
 }
 
+function originVariants(value?: string) {
+  const normalized = normalizeOrigin(value);
+  if (!normalized) return [];
+  const variants = new Set([normalized]);
+  const parsed = new URL(normalized);
+  if (parsed.hostname.startsWith("www.")) {
+    parsed.hostname = parsed.hostname.slice(4);
+    variants.add(parsed.origin);
+  } else {
+    parsed.hostname = `www.${parsed.hostname}`;
+    variants.add(parsed.origin);
+  }
+  return Array.from(variants);
+}
+
 export function trustedOrigin(req: Request, _res: Response, next: NextFunction) {
   if (!mutatingMethods.has(req.method)) {
     next();
@@ -28,7 +43,10 @@ export function trustedOrigin(req: Request, _res: Response, next: NextFunction) 
     return;
   }
 
-  const allowed = new Set([normalizeOrigin(env.WEB_APP_ORIGIN), normalizeOrigin(env.API_BASE_URL)]);
+  const allowed = new Set([
+    ...originVariants(env.WEB_APP_ORIGIN),
+    ...originVariants(env.API_BASE_URL)
+  ]);
   if (!source || !allowed.has(source)) {
     next(new AppError("Cross-origin mutation blocked.", 403, "CROSS_ORIGIN_MUTATION_BLOCKED"));
     return;
