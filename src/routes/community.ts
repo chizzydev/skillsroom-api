@@ -158,14 +158,12 @@ communityRouter.post(
 communityRouter.post(
   "/channels/:channelIdOrSlug/messages/:messageId/pin",
   requireAuth,
-  requireRole("moderator"),
   validateRequest({ params: chatMessageParamsSchema, body: pinChatMessageSchema }),
   asyncHandler(communityController.pinChatMessage)
 );
 communityRouter.post(
   "/channels/:channelIdOrSlug/messages/:messageId/unpin",
   requireAuth,
-  requireRole("moderator"),
   validateRequest({ params: chatMessageParamsSchema }),
   asyncHandler(communityController.unpinChatMessage)
 );

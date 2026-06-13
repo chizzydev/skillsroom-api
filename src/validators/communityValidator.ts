@@ -71,7 +71,7 @@ export const reactChatMessageSchema = z.object({
 });
 
 export const pinChatMessageSchema = z.object({
-  reason: z.string().trim().min(3).max(500).optional()
+  duration_hours: z.union([z.literal(24), z.literal(168), z.literal(720)])
 });
 
 export const systemChatMessageSchema = z.object({

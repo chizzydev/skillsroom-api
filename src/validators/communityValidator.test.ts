@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   announcementQuerySchema,
+  chatChannelParamsSchema,
+  pinChatMessageSchema,
   createAnnouncementSchema,
   createLivestreamSchema,
   createRoomInviteSchema,
@@ -14,6 +16,17 @@ import {
 } from "./communityValidator.js";
 
 describe("communityValidator", () => {
+  it("accepts generated game channel slugs", () => {
+    const parsed = chatChannelParamsSchema.parse({ channelIdOrSlug: "game_pubg-mobile" });
+
+    expect(parsed.channelIdOrSlug).toBe("game_pubg-mobile");
+  });
+
+  it("accepts supported pin durations and rejects arbitrary values", () => {
+    expect(pinChatMessageSchema.parse({ duration_hours: 168 }).duration_hours).toBe(168);
+    expect(() => pinChatMessageSchema.parse({ duration_hours: 48 })).toThrow();
+  });
+
   it("accepts room invites", () => {
     const parsed = createRoomInviteSchema.parse({
       match_room_id: "00000000-0000-4000-8000-000000000001",

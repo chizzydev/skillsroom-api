@@ -201,7 +201,7 @@ export const communityController = {
       requireUser(req),
       requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
       requiredParam(req.params.messageId, "messageId"),
-      { reason: req.body.reason }
+      { durationHours: req.body.duration_hours }
     )));
   },
 

@@ -103,6 +103,7 @@ export type ChatPinnedMessage = {
   reason: string | null;
   metadata: JsonRecord;
   pinned_at: string;
+  expires_at: string | null;
   unpinned_at: string | null;
   unpinned_by_user_id: string | null;
   body?: string;
@@ -110,6 +111,13 @@ export type ChatPinnedMessage = {
   sender_username?: string | null;
   sender_display_name?: string | null;
 };
+
+const safeAccountLabelSql = (alias: string) => `
+  NULLIF(
+    regexp_replace(split_part(COALESCE(${alias}.email, ''), '@', 1), '\\+.*$', ''),
+    ''
+  )
+`;
 
 export type ChatModerationEvent = {
   id: string;
@@ -288,7 +296,7 @@ export const communityMessagingQueries = {
          m.last_seen_at AS membership_last_seen_at,
          last_msg.body AS last_message_body,
          last_msg.sender_user_id AS last_message_sender_user_id,
-         COALESCE(last_sender_profile.display_name, last_sender_profile.username, CASE WHEN last_msg.id IS NULL THEN NULL ELSE 'Skillsroom player' END) AS last_message_sender_label,
+         COALESCE(last_sender_profile.display_name, last_sender_profile.username, last_sender.display_name, INITCAP(${safeAccountLabelSql("last_sender")}), CASE WHEN last_msg.id IS NULL THEN NULL ELSE 'Skillsroom player' END) AS last_message_sender_label,
          COALESCE(unread.count, 0)::int AS unread_count,
          COALESCE(online.count, 0)::int AS online_count
        FROM chat_channels c
@@ -302,7 +310,6 @@ export const communityMessagingQueries = {
          ON last_sender.id = last_msg.sender_user_id
        LEFT JOIN player_profiles last_sender_profile
          ON last_sender_profile.user_id = last_msg.sender_user_id
-        AND last_sender_profile.visibility = 'public'
         AND last_sender.status = 'active'
         AND COALESCE(last_sender.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
        LEFT JOIN LATERAL (
@@ -412,22 +419,20 @@ export const communityMessagingQueries = {
       `SELECT
          msg.*,
          CASE
-           WHEN pp.visibility = 'public'
-             AND au.status = 'active'
+           WHEN au.status = 'active'
              AND COALESCE(au.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
            THEN pp.username
            ELSE NULL
          END AS sender_username,
          CASE
-           WHEN pp.visibility = 'public'
-             AND au.status = 'active'
+           WHEN au.status = 'active'
              AND COALESCE(au.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
-           THEN pp.display_name
+           THEN COALESCE(pp.display_name, au.display_name, INITCAP(${safeAccountLabelSql("au")}))
            ELSE NULL
          END AS sender_display_name,
          reply.body AS reply_to_body,
          reply.sender_user_id AS reply_to_sender_user_id,
-         COALESCE(reply_profile.display_name, reply_profile.username, CASE WHEN reply.id IS NULL THEN NULL ELSE 'Skillsroom player' END) AS reply_to_sender_label,
+         COALESCE(reply_profile.display_name, reply_profile.username, reply_user.display_name, INITCAP(${safeAccountLabelSql("reply_user")}), CASE WHEN reply.id IS NULL THEN NULL ELSE 'Skillsroom player' END) AS reply_to_sender_label,
          COALESCE(reaction_summary.reactions, '[]'::jsonb) AS reactions,
          pin.pinned_at,
          pin.pinned_by_user_id
@@ -440,7 +445,6 @@ export const communityMessagingQueries = {
        LEFT JOIN app_users reply_user ON reply_user.id = reply.sender_user_id
        LEFT JOIN player_profiles reply_profile
          ON reply_profile.user_id = reply.sender_user_id
-        AND reply_profile.visibility = 'public'
         AND reply_user.status = 'active'
         AND COALESCE(reply_user.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
        LEFT JOIN LATERAL (
@@ -466,6 +470,7 @@ export const communityMessagingQueries = {
          ON pin.message_id = msg.id
         AND pin.channel_id = msg.channel_id
         AND pin.unpinned_at IS NULL
+        AND (pin.expires_at IS NULL OR pin.expires_at > NOW())
        WHERE msg.channel_id = $1
          AND msg.status = 'visible'
          AND ($2::timestamptz IS NULL OR msg.created_at < $2)
@@ -482,22 +487,20 @@ export const communityMessagingQueries = {
       `SELECT
          msg.*,
          CASE
-           WHEN pp.visibility = 'public'
-             AND au.status = 'active'
+           WHEN au.status = 'active'
              AND COALESCE(au.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
            THEN pp.username
            ELSE NULL
          END AS sender_username,
          CASE
-           WHEN pp.visibility = 'public'
-             AND au.status = 'active'
+           WHEN au.status = 'active'
              AND COALESCE(au.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
-           THEN pp.display_name
+           THEN COALESCE(pp.display_name, au.display_name, INITCAP(${safeAccountLabelSql("au")}))
            ELSE NULL
          END AS sender_display_name,
          reply.body AS reply_to_body,
          reply.sender_user_id AS reply_to_sender_user_id,
-         COALESCE(reply_profile.display_name, reply_profile.username, CASE WHEN reply.id IS NULL THEN NULL ELSE 'Skillsroom player' END) AS reply_to_sender_label,
+         COALESCE(reply_profile.display_name, reply_profile.username, reply_user.display_name, INITCAP(${safeAccountLabelSql("reply_user")}), CASE WHEN reply.id IS NULL THEN NULL ELSE 'Skillsroom player' END) AS reply_to_sender_label,
          COALESCE(reaction_summary.reactions, '[]'::jsonb) AS reactions,
          pin.pinned_at,
          pin.pinned_by_user_id
@@ -510,7 +513,6 @@ export const communityMessagingQueries = {
        LEFT JOIN app_users reply_user ON reply_user.id = reply.sender_user_id
        LEFT JOIN player_profiles reply_profile
          ON reply_profile.user_id = reply.sender_user_id
-        AND reply_profile.visibility = 'public'
         AND reply_user.status = 'active'
         AND COALESCE(reply_user.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
        LEFT JOIN LATERAL (
@@ -529,6 +531,7 @@ export const communityMessagingQueries = {
          ON pin.message_id = msg.id
         AND pin.channel_id = msg.channel_id
         AND pin.unpinned_at IS NULL
+        AND (pin.expires_at IS NULL OR pin.expires_at > NOW())
        WHERE msg.id = $1
        LIMIT 1`,
       [messageId]
@@ -685,17 +688,19 @@ export const communityMessagingQueries = {
   },
 
   pinMessage: async (
-    input: { channelId: string; messageId: string; actorUserId: string; reason?: string | null; metadata?: JsonRecord },
+    input: { channelId: string; messageId: string; actorUserId: string; expiresAt: Date; metadata?: JsonRecord },
     db: Queryable = dbPool
   ): Promise<ChatPinnedMessage> => {
     const result = await db.query<ChatPinnedMessage>(
-      `INSERT INTO chat_pinned_messages (channel_id, message_id, pinned_by_user_id, reason, metadata)
+      `INSERT INTO chat_pinned_messages (channel_id, message_id, pinned_by_user_id, expires_at, metadata)
        VALUES ($1, $2, $3, $4, $5::jsonb)
        ON CONFLICT (channel_id, message_id) WHERE unpinned_at IS NULL DO UPDATE
-         SET reason = EXCLUDED.reason,
+         SET pinned_by_user_id = EXCLUDED.pinned_by_user_id,
+             pinned_at = NOW(),
+             expires_at = EXCLUDED.expires_at,
              metadata = chat_pinned_messages.metadata || EXCLUDED.metadata
        RETURNING *`,
-      [input.channelId, input.messageId, input.actorUserId, input.reason ?? null, JSON.stringify(input.metadata ?? {})]
+      [input.channelId, input.messageId, input.actorUserId, input.expiresAt, JSON.stringify(input.metadata ?? {})]
     );
     const row = result.rows[0];
     if (!row) throw new Error("Chat message pin failed.");
@@ -719,6 +724,20 @@ export const communityMessagingQueries = {
     return result.rows[0] ?? null;
   },
 
+  findActivePin: async (channelId: string, messageId: string, db: Queryable = dbPool): Promise<ChatPinnedMessage | null> => {
+    const result = await db.query<ChatPinnedMessage>(
+      `SELECT *
+       FROM chat_pinned_messages
+       WHERE channel_id = $1
+         AND message_id = $2
+         AND unpinned_at IS NULL
+         AND (expires_at IS NULL OR expires_at > NOW())
+       LIMIT 1`,
+      [channelId, messageId]
+    );
+    return result.rows[0] ?? null;
+  },
+
   listPinnedMessages: async (channelId: string, db: Queryable = dbPool): Promise<ChatPinnedMessage[]> => {
     const result = await db.query<ChatPinnedMessage>(
       `SELECT
@@ -726,17 +745,15 @@ export const communityMessagingQueries = {
          msg.body,
          msg.sender_user_id,
          CASE
-           WHEN pp.visibility = 'public'
-             AND au.status = 'active'
+           WHEN au.status = 'active'
              AND COALESCE(au.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
            THEN pp.username
            ELSE NULL
          END AS sender_username,
          CASE
-           WHEN pp.visibility = 'public'
-             AND au.status = 'active'
+           WHEN au.status = 'active'
              AND COALESCE(au.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
-           THEN pp.display_name
+           THEN COALESCE(pp.display_name, au.display_name, INITCAP(${safeAccountLabelSql("au")}))
            ELSE NULL
          END AS sender_display_name
        FROM chat_pinned_messages pin
@@ -745,6 +762,7 @@ export const communityMessagingQueries = {
        LEFT JOIN player_profiles pp ON pp.user_id = msg.sender_user_id
        WHERE pin.channel_id = $1
          AND pin.unpinned_at IS NULL
+         AND (pin.expires_at IS NULL OR pin.expires_at > NOW())
        ORDER BY pin.pinned_at DESC
        LIMIT 5`,
       [channelId]
@@ -845,17 +863,15 @@ export const communityMessagingQueries = {
       `SELECT
          cp.*,
          CASE
-           WHEN pp.visibility = 'public'
-             AND au.status = 'active'
+           WHEN au.status = 'active'
              AND COALESCE(au.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
            THEN pp.username
            ELSE NULL
          END AS username,
          CASE
-           WHEN pp.visibility = 'public'
-             AND au.status = 'active'
+           WHEN au.status = 'active'
              AND COALESCE(au.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
-           THEN pp.display_name
+           THEN COALESCE(pp.display_name, au.display_name, INITCAP(${safeAccountLabelSql("au")}))
            ELSE NULL
          END AS display_name
        FROM chat_presence cp
@@ -1115,17 +1131,15 @@ export const communityMessagingQueries = {
          msg.body AS message_body,
          msg.status AS message_status,
          CASE
-           WHEN sender_profile.visibility = 'public'
-             AND sender.status = 'active'
+           WHEN sender.status = 'active'
              AND COALESCE(sender.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
            THEN sender_profile.username
            ELSE NULL
          END AS sender_username,
          CASE
-           WHEN sender_profile.visibility = 'public'
-             AND sender.status = 'active'
+           WHEN sender.status = 'active'
              AND COALESCE(sender.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
-           THEN sender_profile.display_name
+           THEN COALESCE(sender_profile.display_name, sender.display_name, INITCAP(${safeAccountLabelSql("sender")}))
            ELSE NULL
          END AS sender_display_name,
          actor_profile.username AS actor_username,

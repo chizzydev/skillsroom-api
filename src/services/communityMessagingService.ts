@@ -190,6 +190,10 @@ function slugifyChannel(value: string) {
     .slice(0, 72);
 }
 
+function isUuid(value: string) {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+}
+
 async function ensureActor(actor: AuthenticatedUser, db: Parameters<typeof appUserQueries.upsert>[1]) {
   if (actor.status !== "active") {
     throw new AppError("Your account is not active for community messaging.", 403, "CHAT_ACCOUNT_NOT_ACTIVE");
@@ -209,8 +213,9 @@ async function ensureActor(actor: AuthenticatedUser, db: Parameters<typeof appUs
 async function requireChannelAccess(channelIdOrSlug: string, actor: AuthenticatedUser, db: Queryable) {
   const channel = channelIdOrSlug === GLOBAL_LOBBY_SLUG
     ? await communityMessagingQueries.findChannelBySlug(GLOBAL_LOBBY_SLUG, db)
-    : await communityMessagingQueries.findChannelById(channelIdOrSlug, db)
-      ?? await communityMessagingQueries.findChannelBySlug(channelIdOrSlug, db);
+    : isUuid(channelIdOrSlug)
+      ? await communityMessagingQueries.findChannelById(channelIdOrSlug, db)
+      : await communityMessagingQueries.findChannelBySlug(channelIdOrSlug, db);
 
   if (!channel) throw new AppError("Chat channel was not found.", 404, "CHAT_CHANNEL_NOT_FOUND");
   if (!canUseChannel(channel)) throw new AppError("This chat channel is not available.", 409, "CHAT_CHANNEL_UNAVAILABLE");
@@ -349,17 +354,15 @@ async function hydrateMessages(messages: ChatMessage[], db: Queryable) {
     `SELECT
        msg.*,
        CASE
-         WHEN pp.visibility = 'public'
-           AND au.status = 'active'
+         WHEN au.status = 'active'
            AND COALESCE(au.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
          THEN pp.username
          ELSE NULL
        END AS sender_username,
        CASE
-         WHEN pp.visibility = 'public'
-           AND au.status = 'active'
+         WHEN au.status = 'active'
            AND COALESCE(au.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
-         THEN pp.display_name
+         THEN COALESCE(pp.display_name, au.display_name)
          ELSE NULL
        END AS sender_display_name
      FROM chat_messages msg
@@ -878,9 +881,8 @@ export const communityMessagingService = {
     actor: AuthenticatedUser,
     channelIdOrSlug: string,
     messageId: string,
-    input: { reason?: string | null }
+    input: { durationHours: 24 | 168 | 720 }
   ) => {
-    if (!isModerator(actor)) throw new AppError("Moderator access is required to pin chat messages.", 403, "FORBIDDEN");
     const client = await dbPool.connect();
     try {
       await client.query("BEGIN");
@@ -890,8 +892,12 @@ export const communityMessagingService = {
       if (!message || message.channel_id !== channel.id || message.status !== "visible") {
         throw new AppError("Chat message was not found.", 404, "CHAT_MESSAGE_NOT_FOUND");
       }
+      if (message.sender_user_id !== actor.id && !isOperator(actor)) {
+        throw new AppError("You can only pin your own messages.", 403, "CHAT_PIN_NOT_ALLOWED");
+      }
+      const expiresAt = new Date(Date.now() + input.durationHours * 60 * 60 * 1000);
       const pin = await communityMessagingQueries.pinMessage(
-        { channelId: channel.id, messageId: message.id, actorUserId: actor.id, reason: input.reason, metadata: { source: "moderator_pin" } },
+        { channelId: channel.id, messageId: message.id, actorUserId: actor.id, expiresAt, metadata: { source: "message_pin", duration_hours: input.durationHours } },
         client
       );
       const pinnedMessages = await communityMessagingQueries.listPinnedMessages(channel.id, client);
@@ -918,12 +924,17 @@ export const communityMessagingService = {
   },
 
   unpinMessage: async (actor: AuthenticatedUser, channelIdOrSlug: string, messageId: string) => {
-    if (!isModerator(actor)) throw new AppError("Moderator access is required to unpin chat messages.", 403, "FORBIDDEN");
     const client = await dbPool.connect();
     try {
       await client.query("BEGIN");
       await ensureActor(actor, client);
       const { channel } = await requireChannelAccess(channelIdOrSlug, actor, client);
+      const message = await communityMessagingQueries.findMessageById(messageId, client);
+      const activePin = await communityMessagingQueries.findActivePin(channel.id, messageId, client);
+      if (!activePin) throw new AppError("This message is not currently pinned.", 404, "CHAT_PIN_NOT_FOUND");
+      if (activePin.pinned_by_user_id !== actor.id && message?.sender_user_id !== actor.id && !isOperator(actor)) {
+        throw new AppError("You cannot unpin another player's message.", 403, "CHAT_UNPIN_NOT_ALLOWED");
+      }
       const pin = await communityMessagingQueries.unpinMessage({ channelId: channel.id, messageId, actorUserId: actor.id }, client);
       const pinnedMessages = await communityMessagingQueries.listPinnedMessages(channel.id, client);
       const recipientIds = await communityMessagingQueries.listChannelMemberUserIds(channel.id, client);
