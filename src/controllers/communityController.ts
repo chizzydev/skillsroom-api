@@ -187,6 +187,15 @@ export const communityController = {
     res.status(201).json(ok(result));
   },
 
+  editChatMessage: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.editMessage(
+      requireUser(req),
+      requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
+      requiredParam(req.params.messageId, "messageId"),
+      { body: req.body.body }
+    )));
+  },
+
   reactChatMessage: async (req: Request, res: Response) => {
     res.json(ok(await communityMessagingService.reactToMessage(
       requireUser(req),
@@ -238,6 +247,14 @@ export const communityController = {
 
   chatModerationQueue: async (req: Request, res: Response) => {
     res.json(ok(await communityMessagingService.listModerationQueue(requireUser(req))));
+  },
+
+  chatMessageEditHistory: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.messageEditHistory(
+      requireUser(req),
+      requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
+      requiredParam(req.params.messageId, "messageId")
+    )));
   },
 
   hideChatMessage: async (req: Request, res: Response) => {

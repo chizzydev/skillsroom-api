@@ -32,7 +32,8 @@ const envSchema = z.object({
   DECIDE_AUTH_TOKEN_PREFIX: z.string().default("decide-mobile"),
   DEV_AUTH_SECRET: z.string().default("skill-rooms-local-dev-secret-change-before-production"),
   ADMIN_STEP_UP_REQUIRED: z.coerce.boolean().default(false),
-  ADMIN_STEP_UP_SECRET: z.string().default("skill-rooms-local-step-up-secret-change-before-production")
+  ADMIN_STEP_UP_SECRET: z.string().default("skill-rooms-local-step-up-secret-change-before-production"),
+  CHAT_MESSAGE_EDIT_WINDOW_MINUTES: z.coerce.number().int().min(1).max(1440).default(15)
 });
 
 export const env = envSchema.parse(process.env);

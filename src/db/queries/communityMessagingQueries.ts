@@ -77,6 +77,8 @@ export type ChatMessage = {
   hidden_at: string | null;
   deleted_by_user_id: string | null;
   deleted_at: string | null;
+  edited_at: string | null;
+  edit_count: number;
   created_at: string;
   updated_at: string;
   sender_username?: string | null;
@@ -84,6 +86,7 @@ export type ChatMessage = {
   reply_to_body?: string | null;
   reply_to_sender_user_id?: string | null;
   reply_to_sender_label?: string | null;
+  reply_to_status?: ChatMessageStatus | null;
   reactions?: ChatMessageReactionSummary[];
   pinned_at?: string | null;
   pinned_by_user_id?: string | null;
@@ -93,6 +96,18 @@ export type ChatMessageReactionSummary = {
   reaction: string;
   count: number;
   reacted_by_me?: boolean;
+};
+
+export type ChatMessageEdit = {
+  id: string;
+  message_id: string;
+  channel_id: string;
+  editor_user_id: string | null;
+  previous_body: string;
+  metadata: JsonRecord;
+  edited_at: string;
+  editor_username?: string | null;
+  editor_display_name?: string | null;
 };
 
 export type ChatPinnedMessage = {
@@ -430,7 +445,8 @@ export const communityMessagingQueries = {
            THEN COALESCE(pp.display_name, au.display_name, INITCAP(${safeAccountLabelSql("au")}))
            ELSE NULL
          END AS sender_display_name,
-         reply.body AS reply_to_body,
+         CASE WHEN reply.status = 'deleted' THEN 'This message was deleted.' ELSE reply.body END AS reply_to_body,
+         reply.status AS reply_to_status,
          reply.sender_user_id AS reply_to_sender_user_id,
          COALESCE(reply_profile.display_name, reply_profile.username, reply_user.display_name, INITCAP(${safeAccountLabelSql("reply_user")}), CASE WHEN reply.id IS NULL THEN NULL ELSE 'Skillsroom player' END) AS reply_to_sender_label,
          COALESCE(reaction_summary.reactions, '[]'::jsonb) AS reactions,
@@ -441,7 +457,6 @@ export const communityMessagingQueries = {
        LEFT JOIN player_profiles pp ON pp.user_id = msg.sender_user_id
        LEFT JOIN chat_messages reply
          ON reply.id = msg.reply_to_message_id
-        AND reply.status = 'visible'
        LEFT JOIN app_users reply_user ON reply_user.id = reply.sender_user_id
        LEFT JOIN player_profiles reply_profile
          ON reply_profile.user_id = reply.sender_user_id
@@ -472,7 +487,7 @@ export const communityMessagingQueries = {
         AND pin.unpinned_at IS NULL
         AND (pin.expires_at IS NULL OR pin.expires_at > NOW())
        WHERE msg.channel_id = $1
-         AND msg.status = 'visible'
+         AND msg.status IN ('visible', 'deleted')
          AND ($2::timestamptz IS NULL OR msg.created_at < $2)
          AND ($3::timestamptz IS NULL OR msg.created_at > $3)
        ORDER BY msg.created_at DESC, msg.id DESC
@@ -498,7 +513,8 @@ export const communityMessagingQueries = {
            THEN COALESCE(pp.display_name, au.display_name, INITCAP(${safeAccountLabelSql("au")}))
            ELSE NULL
          END AS sender_display_name,
-         reply.body AS reply_to_body,
+         CASE WHEN reply.status = 'deleted' THEN 'This message was deleted.' ELSE reply.body END AS reply_to_body,
+         reply.status AS reply_to_status,
          reply.sender_user_id AS reply_to_sender_user_id,
          COALESCE(reply_profile.display_name, reply_profile.username, reply_user.display_name, INITCAP(${safeAccountLabelSql("reply_user")}), CASE WHEN reply.id IS NULL THEN NULL ELSE 'Skillsroom player' END) AS reply_to_sender_label,
          COALESCE(reaction_summary.reactions, '[]'::jsonb) AS reactions,
@@ -509,7 +525,6 @@ export const communityMessagingQueries = {
        LEFT JOIN player_profiles pp ON pp.user_id = msg.sender_user_id
        LEFT JOIN chat_messages reply
          ON reply.id = msg.reply_to_message_id
-        AND reply.status = 'visible'
        LEFT JOIN app_users reply_user ON reply_user.id = reply.sender_user_id
        LEFT JOIN player_profiles reply_profile
          ON reply_profile.user_id = reply.sender_user_id
@@ -665,6 +680,99 @@ export const communityMessagingQueries = {
         [input.messageId, mention.userId, mention.text]
       );
     }
+  },
+
+  replaceMentions: async (
+    input: { messageId: string; mentions: Array<{ userId: string; text: string }> },
+    db: Queryable = dbPool
+  ): Promise<void> => {
+    await db.query("DELETE FROM chat_message_mentions WHERE message_id = $1", [input.messageId]);
+    await communityMessagingQueries.insertMentions(input, db);
+  },
+
+  recordMessageEdit: async (
+    input: {
+      messageId: string;
+      channelId: string;
+      editorUserId: string;
+      previousBody: string;
+      previousBodyHash: string;
+      replacementBodyHash: string;
+      metadata?: JsonRecord;
+    },
+    db: Queryable = dbPool
+  ): Promise<void> => {
+    await db.query(
+      `INSERT INTO chat_message_edits (
+         message_id,
+         channel_id,
+         editor_user_id,
+         previous_body,
+         previous_body_hash,
+         replacement_body_hash,
+         metadata
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
+      [
+        input.messageId,
+        input.channelId,
+        input.editorUserId,
+        input.previousBody,
+        input.previousBodyHash,
+        input.replacementBodyHash,
+        JSON.stringify(input.metadata ?? {})
+      ]
+    );
+  },
+
+  listMessageEdits: async (messageId: string, db: Queryable = dbPool): Promise<ChatMessageEdit[]> => {
+    const result = await db.query<ChatMessageEdit>(
+      `SELECT
+         edit.id,
+         edit.message_id,
+         edit.channel_id,
+         edit.editor_user_id,
+         edit.previous_body,
+         edit.metadata,
+         edit.edited_at,
+         profile.username AS editor_username,
+         COALESCE(profile.display_name, app_user.display_name, INITCAP(${safeAccountLabelSql("app_user")})) AS editor_display_name
+       FROM chat_message_edits edit
+       LEFT JOIN app_users app_user ON app_user.id = edit.editor_user_id
+       LEFT JOIN player_profiles profile ON profile.user_id = edit.editor_user_id
+       WHERE edit.message_id = $1
+       ORDER BY edit.edited_at DESC`,
+      [messageId]
+    );
+    return result.rows;
+  },
+
+  updateMessageContent: async (
+    input: {
+      messageId: string;
+      body: string;
+      bodyHash: string;
+      mentions: JsonRecord[];
+      linkPreview: JsonRecord;
+    },
+    db: Queryable = dbPool
+  ): Promise<ChatMessage> => {
+    const result = await db.query<ChatMessage>(
+      `UPDATE chat_messages
+       SET body = $2,
+           body_hash = $3,
+           mentions = $4::jsonb,
+           link_preview = $5::jsonb,
+           edited_at = NOW(),
+           edit_count = edit_count + 1,
+           updated_at = NOW()
+       WHERE id = $1
+       RETURNING *`,
+      [input.messageId, input.body, input.bodyHash, JSON.stringify(input.mentions), JSON.stringify(input.linkPreview)]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Chat message edit failed.");
+    return row;
   },
 
   toggleReaction: async (
@@ -892,11 +1000,11 @@ export const communityMessagingQueries = {
   ): Promise<ChatMessage> => {
     const result = await db.query<ChatMessage>(
       `UPDATE chat_messages
-       SET status = $2,
-           hidden_by_user_id = CASE WHEN $2 = 'hidden' THEN $3 ELSE hidden_by_user_id END,
-           hidden_at = CASE WHEN $2 = 'hidden' THEN NOW() ELSE hidden_at END,
-           deleted_by_user_id = CASE WHEN $2 = 'deleted' THEN $3 ELSE deleted_by_user_id END,
-           deleted_at = CASE WHEN $2 = 'deleted' THEN NOW() ELSE deleted_at END,
+       SET status = $2::chat_message_status,
+           hidden_by_user_id = CASE WHEN $2::chat_message_status = 'hidden' THEN $3 ELSE hidden_by_user_id END,
+           hidden_at = CASE WHEN $2::chat_message_status = 'hidden' THEN NOW() ELSE hidden_at END,
+           deleted_by_user_id = CASE WHEN $2::chat_message_status = 'deleted' THEN $3 ELSE deleted_by_user_id END,
+           deleted_at = CASE WHEN $2::chat_message_status = 'deleted' THEN NOW() ELSE deleted_at END,
            updated_at = NOW()
        WHERE id = $1
        RETURNING *`,
@@ -906,6 +1014,44 @@ export const communityMessagingQueries = {
     const row = result.rows[0];
     if (!row) throw new Error("Chat message status update failed.");
     return row;
+  },
+
+  unpinMessageForDeletion: async (
+    input: { channelId: string; messageId: string; actorUserId: string },
+    db: Queryable = dbPool
+  ): Promise<void> => {
+    await db.query(
+      `UPDATE chat_pinned_messages
+       SET unpinned_at = NOW(),
+           unpinned_by_user_id = $3
+       WHERE channel_id = $1
+         AND message_id = $2
+         AND unpinned_at IS NULL`,
+      [input.channelId, input.messageId, input.actorUserId]
+    );
+  },
+
+  refreshChannelLastMessage: async (channelId: string, db: Queryable = dbPool): Promise<void> => {
+    await db.query(
+      `UPDATE chat_channels
+       SET last_message_id = (
+             SELECT msg.id
+             FROM chat_messages msg
+             WHERE msg.channel_id = $1 AND msg.status = 'visible'
+             ORDER BY msg.created_at DESC, msg.id DESC
+             LIMIT 1
+           ),
+           last_message_at = (
+             SELECT msg.created_at
+             FROM chat_messages msg
+             WHERE msg.channel_id = $1 AND msg.status = 'visible'
+             ORDER BY msg.created_at DESC, msg.id DESC
+             LIMIT 1
+           ),
+           updated_at = NOW()
+       WHERE id = $1`,
+      [channelId]
+    );
   },
 
   muteMember: async (

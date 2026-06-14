@@ -6,6 +6,7 @@ import {
   createAnnouncementSchema,
   createLivestreamSchema,
   createRoomInviteSchema,
+  editChatMessageSchema,
   highlightsQuerySchema,
   leaderboardQuerySchema,
   livestreamQuerySchema,
@@ -25,6 +26,11 @@ describe("communityValidator", () => {
   it("accepts supported pin durations and rejects arbitrary values", () => {
     expect(pinChatMessageSchema.parse({ duration_hours: 168 }).duration_hours).toBe(168);
     expect(() => pinChatMessageSchema.parse({ duration_hours: 48 })).toThrow();
+  });
+
+  it("trims valid message edits and rejects empty edits", () => {
+    expect(editChatMessageSchema.parse({ body: "  updated message  " }).body).toBe("updated message");
+    expect(() => editChatMessageSchema.parse({ body: "   " })).toThrow();
   });
 
   it("accepts room invites", () => {

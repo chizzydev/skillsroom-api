@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { dbPool } from "../config/db.js";
+import { env } from "../config/env.js";
 import { appUserQueries } from "../db/queries/appUserQueries.js";
 import { communityMessagingQueries, type ChatChannel, type ChatDmRequest, type ChatMessage, type ChatPinnedMessage, type ChatPresence, type ChatUserBlock } from "../db/queries/communityMessagingQueries.js";
 import { gameQueries } from "../db/queries/gameQueries.js";
@@ -34,6 +35,7 @@ const blockedMessagePhrases = [
 
 type MessageView = Omit<ChatMessage, "body_hash" | "metadata"> & {
   sender_label: string;
+  editable_until: string | null;
   metadata?: JsonRecord;
 };
 
@@ -72,10 +74,18 @@ function safeSenderLabel(message: Pick<ChatMessage, "sender_display_name" | "sen
 
 function messageView(message: ChatMessage): MessageView {
   const { body_hash: _bodyHash, metadata, ...rest } = message;
+  const deleted = message.status === "deleted";
   return {
     ...rest,
+    body: deleted ? "This message was deleted." : message.body,
+    mentions: deleted ? [] : message.mentions,
+    link_preview: deleted ? {} : message.link_preview,
+    reactions: deleted ? [] : message.reactions,
     metadata,
-    sender_label: safeSenderLabel(message)
+    sender_label: safeSenderLabel(message),
+    editable_until: !deleted && message.message_kind === "user"
+      ? new Date(new Date(message.created_at).getTime() + env.CHAT_MESSAGE_EDIT_WINDOW_MINUTES * 60_000).toISOString()
+      : null
   };
 }
 
@@ -830,6 +840,110 @@ export const communityMessagingService = {
     }
   },
 
+  editMessage: async (actor: AuthenticatedUser, channelIdOrSlug: string, messageId: string, input: { body: string }) => {
+    const body = sanitizeMessageBody(input.body);
+    if (!body) throw new AppError("Message text is required.", 400, "CHAT_MESSAGE_EMPTY");
+    if (body.length > MESSAGE_MAX_LENGTH) {
+      throw new AppError(`Message must be ${MESSAGE_MAX_LENGTH} characters or fewer.`, 400, "CHAT_MESSAGE_TOO_LONG");
+    }
+
+    const client = await dbPool.connect();
+    try {
+      await client.query("BEGIN");
+      const appUser = await ensureActor(actor, client);
+      const { channel } = await requireChannelAccess(channelIdOrSlug, actor, client);
+      const existing = await communityMessagingQueries.findMessageById(messageId, client);
+      if (!existing || existing.channel_id !== channel.id || existing.status !== "visible") {
+        throw new AppError("Chat message was not found.", 404, "CHAT_MESSAGE_NOT_FOUND");
+      }
+      if (existing.message_kind !== "user" || existing.sender_user_id !== actor.id) {
+        throw new AppError("You can only edit your own messages.", 403, "CHAT_EDIT_NOT_ALLOWED");
+      }
+      const editDeadline = new Date(existing.created_at).getTime() + env.CHAT_MESSAGE_EDIT_WINDOW_MINUTES * 60_000;
+      if (Date.now() > editDeadline) {
+        throw new AppError(
+          `Messages can only be edited for ${env.CHAT_MESSAGE_EDIT_WINDOW_MINUTES} minutes after sending.`,
+          409,
+          "CHAT_EDIT_WINDOW_EXPIRED"
+        );
+      }
+      if (body === existing.body) {
+        throw new AppError("The edited message is unchanged.", 409, "CHAT_MESSAGE_UNCHANGED");
+      }
+
+      const blocked = blockedPhrase(body);
+      if (blocked) {
+        throw new AppError("That message cannot be posted. Please rewrite it without spam or unsafe promotion.", 400, "CHAT_MESSAGE_BLOCKED");
+      }
+      const accountAgeMs = Date.now() - new Date(appUser.created_at).getTime();
+      if (!isOperator(actor) && accountAgeMs < NEW_ACCOUNT_COOLDOWN_MS && containsUrl(body)) {
+        throw new AppError("New accounts cannot post links in chat yet.", 429, "CHAT_NEW_ACCOUNT_LINK_COOLDOWN");
+      }
+
+      const bodyHash = hashBody(body);
+      const duplicate = await communityMessagingQueries.findRecentDuplicate(
+        { channelId: channel.id, senderUserId: actor.id, bodyHash, since: new Date(Date.now() - DUPLICATE_WINDOW_MS) },
+        client
+      );
+      if (duplicate && duplicate.id !== existing.id) {
+        throw new AppError("That message was already sent recently.", 409, "CHAT_DUPLICATE_MESSAGE");
+      }
+
+      const mentions = await resolveMentions(body, client);
+      const publicMentions = mentions.map((mention) => ({ user_id: mention.userId, text: mention.text, label: mention.label }));
+      await communityMessagingQueries.recordMessageEdit(
+        {
+          messageId: existing.id,
+          channelId: channel.id,
+          editorUserId: actor.id,
+          previousBody: existing.body,
+          previousBodyHash: existing.body_hash,
+          replacementBodyHash: bodyHash,
+          metadata: { source: "author_edit", edit_number: existing.edit_count + 1 }
+        },
+        client
+      );
+      await communityMessagingQueries.updateMessageContent(
+        { messageId: existing.id, body, bodyHash, mentions: publicMentions, linkPreview: firstSafeLinkPreview(body) },
+        client
+      );
+      await communityMessagingQueries.replaceMentions(
+        { messageId: existing.id, mentions: mentions.map((mention) => ({ userId: mention.userId, text: mention.text })) },
+        client
+      );
+
+      const hydrated = await communityMessagingQueries.findMessageById(existing.id, client);
+      if (!hydrated) throw new AppError("Edited message could not be loaded.", 500, "CHAT_MESSAGE_EDIT_FAILED");
+      const publicMessage = messageView(hydrated);
+      const recipientIds = await communityMessagingQueries.listChannelMemberUserIds(channel.id, client);
+      await realtimeEventService.emitForUsers(
+        {
+          userIds: recipientIds,
+          actorUserId: actor.id,
+          eventType: "chat.message.updated",
+          entityType: "chat_message",
+          entityId: existing.id,
+          payload: { channel_id: channel.id, channel_slug: channel.slug, message: publicMessage }
+        },
+        client
+      );
+      await client.query("COMMIT");
+      await securityEventService.record({
+        event: "chat.message.edited",
+        actor,
+        targetUserId: actor.id,
+        message: "Chat message edited.",
+        metadata: { channel_id: channel.id, message_id: existing.id, edit_count: publicMessage.edit_count }
+      });
+      return { channel, message: publicMessage };
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  },
+
   reactToMessage: async (
     actor: AuthenticatedUser,
     channelIdOrSlug: string,
@@ -1345,13 +1459,31 @@ export const communityMessagingService = {
     return { events: await communityMessagingQueries.listModerationQueue() };
   },
 
+  messageEditHistory: async (actor: AuthenticatedUser, channelIdOrSlug: string, messageId: string) => {
+    if (!isOperator(actor)) throw new AppError("Operator access is required.", 403, "FORBIDDEN");
+    const client = await dbPool.connect();
+    try {
+      await ensureActor(actor, client);
+      const { channel } = await requireChannelAccess(channelIdOrSlug, actor, client);
+      const message = await communityMessagingQueries.findMessageById(messageId, client);
+      if (!message || message.channel_id !== channel.id) {
+        throw new AppError("Chat message was not found.", 404, "CHAT_MESSAGE_NOT_FOUND");
+      }
+      return {
+        message: messageView(message),
+        edits: await communityMessagingQueries.listMessageEdits(message.id, client)
+      };
+    } finally {
+      client.release();
+    }
+  },
+
   hideMessage: async (actor: AuthenticatedUser, channelIdOrSlug: string, messageId: string, reason: string) => {
     if (!isModerator(actor)) throw new AppError("Moderator access is required.", 403, "FORBIDDEN");
     return communityMessagingService.moderateMessage(actor, channelIdOrSlug, messageId, "hidden", reason);
   },
 
-  deleteMessage: async (actor: AuthenticatedUser, channelIdOrSlug: string, messageId: string, reason: string) => {
-    if (!isModerator(actor)) throw new AppError("Moderator access is required.", 403, "FORBIDDEN");
+  deleteMessage: async (actor: AuthenticatedUser, channelIdOrSlug: string, messageId: string, reason?: string) => {
     return communityMessagingService.moderateMessage(actor, channelIdOrSlug, messageId, "deleted", reason);
   },
 
@@ -1432,7 +1564,7 @@ export const communityMessagingService = {
     channelIdOrSlug: string,
     messageId: string,
     status: "hidden" | "deleted",
-    reason: string
+    reason?: string
   ) => {
     const client = await dbPool.connect();
     try {
@@ -1442,6 +1574,19 @@ export const communityMessagingService = {
       const existing = await communityMessagingQueries.findMessageById(messageId, client);
       if (!existing || existing.channel_id !== channel.id) {
         throw new AppError("Chat message was not found.", 404, "CHAT_MESSAGE_NOT_FOUND");
+      }
+      if (existing.status === "deleted") {
+        throw new AppError("This message has already been deleted.", 409, "CHAT_MESSAGE_ALREADY_DELETED");
+      }
+      const ownMessage = existing.message_kind === "user" && existing.sender_user_id === actor.id;
+      if (status === "hidden" && !isModerator(actor)) {
+        throw new AppError("Moderator access is required.", 403, "FORBIDDEN");
+      }
+      if (status === "deleted" && !ownMessage && !isModerator(actor)) {
+        throw new AppError("You can only delete your own messages.", 403, "CHAT_DELETE_NOT_ALLOWED");
+      }
+      if (status === "deleted" && existing.message_kind === "system" && !isModerator(actor)) {
+        throw new AppError("System messages can only be removed by moderators.", 403, "CHAT_DELETE_NOT_ALLOWED");
       }
       const message = await communityMessagingQueries.updateMessageStatus(
         { messageId, status, actorUserId: actor.id },
@@ -1454,11 +1599,21 @@ export const communityMessagingService = {
           targetUserId: existing.sender_user_id,
           actorUserId: actor.id,
           eventType: status === "hidden" ? "message_hidden" : "message_deleted",
-          reason,
-          metadata: { previous_status: existing.status }
+          reason: reason || (ownMessage ? "Deleted by message author." : "Deleted by moderator."),
+          metadata: { previous_status: existing.status, action_source: ownMessage ? "author" : "moderator", edit_count: existing.edit_count }
         },
         client
       );
+      if (status === "deleted") {
+        await communityMessagingQueries.unpinMessageForDeletion(
+          { channelId: channel.id, messageId: message.id, actorUserId: actor.id },
+          client
+        );
+        await communityMessagingQueries.refreshChannelLastMessage(channel.id, client);
+      }
+      const hydrated = await communityMessagingQueries.findMessageById(message.id, client);
+      const publicMessage = messageView(hydrated ?? message);
+      const pinnedMessages = await communityMessagingQueries.listPinnedMessages(channel.id, client);
       const recipientIds = await communityMessagingQueries.listChannelMemberUserIds(channel.id, client);
       await realtimeEventService.emitForUsers(
         {
@@ -1467,7 +1622,14 @@ export const communityMessagingService = {
           eventType: `chat.message.${status}`,
           entityType: "chat_message",
           entityId: message.id,
-          payload: { channel_id: channel.id, channel_slug: channel.slug, message_id: message.id, status }
+          payload: {
+            channel_id: channel.id,
+            channel_slug: channel.slug,
+            message_id: message.id,
+            status,
+            message: publicMessage,
+            pinned_messages: pinnedMessages.map(pinnedMessageView)
+          }
         },
         client
       );
@@ -1489,7 +1651,7 @@ export const communityMessagingService = {
         message: `Chat message ${status}.`,
         metadata: { channel_id: channel.id, message_id: message.id, chat_moderation_event_id: event.id }
       });
-      return { message, event };
+      return { message: publicMessage, event, pinned_messages: pinnedMessages.map(pinnedMessageView) };
     } catch (error) {
       await client.query("ROLLBACK");
       throw error;

@@ -29,6 +29,10 @@ export const sendChatMessageSchema = z.object({
   reply_to_message_id: z.string().uuid().optional()
 });
 
+export const editChatMessageSchema = z.object({
+  body: z.string().trim().min(1).max(1000)
+});
+
 export const createChatChannelSchema = z.object({
   channel_type: z.enum(["game", "tournament", "match_room", "group"]),
   title: z.string().trim().min(2).max(120).optional(),
@@ -63,7 +67,7 @@ export const reportChatMessageSchema = z.object({
 });
 
 export const moderateChatMessageSchema = z.object({
-  reason: z.string().trim().min(3).max(500)
+  reason: z.string().trim().min(3).max(500).optional()
 });
 
 export const reactChatMessageSchema = z.object({

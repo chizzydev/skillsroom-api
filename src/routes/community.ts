@@ -30,6 +30,7 @@ import {
   markChatReadSchema,
   matchWinnerParamsSchema,
   dmRequestParamsSchema,
+  editChatMessageSchema,
   notificationParamsSchema,
   notificationQuerySchema,
   realtimeStreamQuerySchema,
@@ -72,6 +73,13 @@ communityRouter.get(
   requireAuth,
   requireRole("support"),
   asyncHandler(communityController.chatModerationQueue)
+);
+communityRouter.get(
+  "/channels/:channelIdOrSlug/messages/:messageId/edits",
+  requireAuth,
+  requireRole("support"),
+  validateRequest({ params: chatMessageParamsSchema }),
+  asyncHandler(communityController.chatMessageEditHistory)
 );
 communityRouter.get(
   "/dm-abuse",
@@ -141,6 +149,13 @@ communityRouter.post(
   validateRequest({ params: chatChannelParamsSchema, body: sendChatMessageSchema }),
   asyncHandler(communityController.sendChatMessage)
 );
+communityRouter.patch(
+  "/channels/:channelIdOrSlug/messages/:messageId",
+  requireAuth,
+  chatMessageMutationLimiter,
+  validateRequest({ params: chatMessageParamsSchema, body: editChatMessageSchema }),
+  asyncHandler(communityController.editChatMessage)
+);
 communityRouter.post(
   "/channels/:channelIdOrSlug/system-messages",
   requireAuth,
@@ -183,7 +198,6 @@ communityRouter.post(
 communityRouter.post(
   "/channels/:channelIdOrSlug/messages/:messageId/delete",
   requireAuth,
-  requireRole("moderator"),
   validateRequest({ params: chatMessageParamsSchema, body: moderateChatMessageSchema }),
   asyncHandler(communityController.deleteChatMessage)
 );
