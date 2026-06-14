@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { dbPool } from "../config/db.js";
 import { env } from "../config/env.js";
 import { appUserQueries } from "../db/queries/appUserQueries.js";
-import { communityMessagingQueries, type ChatChannel, type ChatDmRequest, type ChatMessage, type ChatPinnedMessage, type ChatPresence, type ChatUserBlock } from "../db/queries/communityMessagingQueries.js";
+import { communityMessagingQueries, type ChatAttachment, type ChatChannel, type ChatDmRequest, type ChatMessage, type ChatPinnedMessage, type ChatPresence, type ChatUserBlock } from "../db/queries/communityMessagingQueries.js";
 import { gameQueries } from "../db/queries/gameQueries.js";
 import { matchRoomQueries } from "../db/queries/matchRoomQueries.js";
 import { riskQueries } from "../db/queries/riskQueries.js";
@@ -36,7 +36,12 @@ const blockedMessagePhrases = [
 type MessageView = Omit<ChatMessage, "body_hash" | "metadata"> & {
   sender_label: string;
   editable_until: string | null;
+  attachments: AttachmentView[];
   metadata?: JsonRecord;
+};
+
+type AttachmentView = Pick<ChatAttachment, "id" | "channel_id" | "message_id" | "attachment_type" | "status" | "mime_type" | "byte_size" | "width" | "height" | "original_name" | "alt_text" | "created_at"> & {
+  uploader_label: string;
 };
 
 type PresenceView = Omit<ChatPresence, "metadata"> & {
@@ -102,7 +107,25 @@ function safeSenderLabel(message: Pick<ChatMessage, "sender_display_name" | "sen
   return message.sender_display_name || message.sender_username || "Skillsroom player";
 }
 
-function messageView(message: ChatMessage): MessageView {
+function attachmentView(attachment: ChatAttachment): AttachmentView {
+  return {
+    id: attachment.id,
+    channel_id: attachment.channel_id,
+    message_id: attachment.message_id,
+    attachment_type: attachment.attachment_type,
+    status: attachment.status,
+    mime_type: attachment.mime_type,
+    byte_size: attachment.byte_size,
+    width: attachment.width,
+    height: attachment.height,
+    original_name: attachment.original_name,
+    alt_text: attachment.alt_text,
+    created_at: attachment.created_at,
+    uploader_label: attachment.uploader_display_name || attachment.uploader_username || "Skillsroom player"
+  };
+}
+
+function messageView(message: ChatMessage, attachments: ChatAttachment[] = []): MessageView {
   const { body_hash: _bodyHash, metadata, ...rest } = message;
   const deleted = message.status === "deleted";
   return {
@@ -112,11 +135,22 @@ function messageView(message: ChatMessage): MessageView {
     link_preview: deleted ? {} : message.link_preview,
     reactions: deleted ? [] : message.reactions,
     metadata,
+    attachments: deleted ? [] : attachments.map(attachmentView),
     sender_label: safeSenderLabel(message),
     editable_until: !deleted && message.message_kind === "user"
       ? new Date(new Date(message.created_at).getTime() + env.CHAT_MESSAGE_EDIT_WINDOW_MINUTES * 60_000).toISOString()
       : null
   };
+}
+
+async function messageViews(messages: ChatMessage[], db: Queryable) {
+  const attachments = await communityMessagingQueries.listAttachmentsForMessages(messages.map((message) => message.id), db);
+  const byMessage = new Map<string, ChatAttachment[]>();
+  for (const attachment of attachments) {
+    if (!attachment.message_id) continue;
+    byMessage.set(attachment.message_id, [...(byMessage.get(attachment.message_id) ?? []), attachment]);
+  }
+  return messages.map((message) => messageView(message, byMessage.get(message.id) ?? []));
 }
 
 function presenceView(row: ChatPresence): PresenceView {
@@ -569,7 +603,7 @@ export const communityMessagingService = {
       await client.query("COMMIT");
       return {
         channel,
-        messages: visibleMessages.map(messageView),
+        messages: await messageViews(visibleMessages, client),
         pinned_messages: pinnedMessages.map(pinnedMessageView),
         presence: presenceSummary(presence),
         page_info: {
@@ -625,7 +659,7 @@ export const communityMessagingService = {
       const visibleMessages = hasMore ? messages.slice(0, limit) : messages;
       return {
         channel,
-        messages: visibleMessages.map(messageView),
+        messages: await messageViews(visibleMessages, client),
         page_info: {
           has_more: hasMore,
           next_cursor: hasMore && visibleMessages.length
@@ -665,10 +699,108 @@ export const communityMessagingService = {
       const context = [...older, ...(hydratedTarget ? [hydratedTarget] : []), ...newer]
         .filter((message, index, all) => all.findIndex((item) => item.id === message.id) === index)
         .sort((left, right) => Date.parse(left.created_at) - Date.parse(right.created_at));
-      return { channel, target_message_id: messageId, messages: context.map(messageView) };
+      return { channel, target_message_id: messageId, messages: await messageViews(context, client) };
     } finally {
       client.release();
     }
+  },
+
+  reserveAttachment: async (actor: AuthenticatedUser, channelIdOrSlug: string, originalName?: string | null) => {
+    const client = await dbPool.connect();
+    try {
+      await client.query("BEGIN");
+      await ensureActor(actor, client);
+      const { channel, muted } = await requireChannelAccess(channelIdOrSlug, actor, client);
+      if (muted) throw new AppError("You are muted in this channel right now.", 403, "CHAT_MEMBER_MUTED");
+      const attachment = await communityMessagingQueries.reserveAttachment({ channelId: channel.id, uploaderUserId: actor.id, originalName }, client);
+      await client.query("COMMIT");
+      return { channel, attachment: attachmentView(attachment) };
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally { client.release(); }
+  },
+
+  completeAttachment: async (actor: AuthenticatedUser, channelIdOrSlug: string, attachmentId: string, input: { storageKey: string; mimeType: ChatAttachment["mime_type"]; byteSize: number; width?: number | null; height?: number | null; sha256: string }) => {
+    const client = await dbPool.connect();
+    try {
+      await ensureActor(actor, client);
+      const { channel } = await requireChannelAccess(channelIdOrSlug, actor, client);
+      if (!input.storageKey.startsWith(`chat-image-v1_${attachmentId}.`)) throw new AppError("Attachment storage identity is invalid.", 400, "CHAT_ATTACHMENT_STORAGE_INVALID");
+      const attachment = await communityMessagingQueries.completeAttachment({ id: attachmentId, channelId: channel.id, uploaderUserId: actor.id, ...input }, client);
+      if (!attachment) throw new AppError("Attachment upload expired or could not be completed.", 409, "CHAT_ATTACHMENT_COMPLETE_FAILED");
+      return { channel, attachment: attachmentView(attachment) };
+    } finally { client.release(); }
+  },
+
+  cancelAttachment: async (actor: AuthenticatedUser, channelIdOrSlug: string, attachmentId: string) => {
+    const client = await dbPool.connect();
+    try {
+      await ensureActor(actor, client);
+      const { channel } = await requireChannelAccess(channelIdOrSlug, actor, client);
+      const attachment = await communityMessagingQueries.cancelAttachment(attachmentId, channel.id, actor.id, client);
+      return { channel, attachment: attachment ? attachmentView(attachment) : null };
+    } finally { client.release(); }
+  },
+
+  attachmentAccess: async (actor: AuthenticatedUser, channelIdOrSlug: string, attachmentId: string) => {
+    const client = await dbPool.connect();
+    try {
+      await ensureActor(actor, client);
+      const { channel } = await requireChannelAccess(channelIdOrSlug, actor, client);
+      const attachment = await communityMessagingQueries.findAttachmentById(attachmentId, client);
+      if (!attachment || attachment.channel_id !== channel.id || attachment.status !== "attached" || !attachment.storage_key) {
+        throw new AppError("Image is unavailable.", 404, "CHAT_ATTACHMENT_NOT_FOUND");
+      }
+      return { channel, attachment: attachmentView(attachment), storage_key: attachment.storage_key };
+    } finally { client.release(); }
+  },
+
+  listMedia: async (actor: AuthenticatedUser, channelIdOrSlug: string, input: { before?: string | null; limit?: number }) => {
+    const client = await dbPool.connect();
+    try {
+      await ensureActor(actor, client);
+      const { channel } = await requireChannelAccess(channelIdOrSlug, actor, client);
+      const limit = Math.min(Math.max(input.limit ?? 30, 1), 60);
+      const rows = await communityMessagingQueries.listChannelMedia(channel.id, input.before ?? null, limit + 1, client);
+      const hasMore = rows.length > limit;
+      const visible = hasMore ? rows.slice(0, limit) : rows;
+      return { channel, attachments: visible.map(attachmentView), page_info: { has_more: hasMore, next_before: hasMore ? visible.at(-1)?.created_at ?? null : null } };
+    } finally { client.release(); }
+  },
+
+  reportAttachment: async (actor: AuthenticatedUser, channelIdOrSlug: string, attachmentId: string, reason: string) => {
+    const client = await dbPool.connect();
+    try {
+      await client.query("BEGIN");
+      await ensureActor(actor, client);
+      const { channel } = await requireChannelAccess(channelIdOrSlug, actor, client);
+      const attachment = await communityMessagingQueries.findAttachmentById(attachmentId, client);
+      if (!attachment || attachment.channel_id !== channel.id || attachment.status !== "attached") throw new AppError("Image is unavailable.", 404, "CHAT_ATTACHMENT_NOT_FOUND");
+      const event = await communityMessagingQueries.createModerationEvent({ channelId: channel.id, messageId: attachment.message_id, targetUserId: attachment.uploader_user_id, actorUserId: actor.id, eventType: "attachment_reported", reason, metadata: { attachment_id: attachment.id } }, client);
+      await client.query("COMMIT");
+      return { event };
+    } catch (error) { await client.query("ROLLBACK"); throw error; } finally { client.release(); }
+  },
+
+  moderateAttachment: async (actor: AuthenticatedUser, channelIdOrSlug: string, attachmentId: string, status: "hidden" | "deleted", reason?: string | null) => {
+    const client = await dbPool.connect();
+    try {
+      await client.query("BEGIN");
+      await ensureActor(actor, client);
+      const { channel } = await requireChannelAccess(channelIdOrSlug, actor, client);
+      const existing = await communityMessagingQueries.findAttachmentById(attachmentId, client);
+      if (!existing || existing.channel_id !== channel.id) throw new AppError("Image is unavailable.", 404, "CHAT_ATTACHMENT_NOT_FOUND");
+      if (status === "hidden" && !isOperator(actor)) throw new AppError("Moderator access is required.", 403, "CHAT_MODERATOR_REQUIRED");
+      if (status === "deleted" && existing.uploader_user_id !== actor.id && !isOperator(actor)) throw new AppError("You can only delete your own image.", 403, "CHAT_ATTACHMENT_DELETE_FORBIDDEN");
+      const attachment = await communityMessagingQueries.moderateAttachment({ id: attachmentId, status, actorUserId: actor.id }, client);
+      if (!attachment) throw new AppError("Image could not be updated.", 409, "CHAT_ATTACHMENT_UPDATE_FAILED");
+      await communityMessagingQueries.createModerationEvent({ channelId: channel.id, messageId: attachment.message_id, targetUserId: attachment.uploader_user_id, actorUserId: actor.id, eventType: status === "hidden" ? "attachment_hidden" : "attachment_deleted", reason: reason ?? null, metadata: { attachment_id: attachment.id } }, client);
+      const recipientIds = await communityMessagingQueries.listChannelMemberUserIds(channel.id, client);
+      await realtimeEventService.emitForUsers({ userIds: recipientIds, actorUserId: actor.id, eventType: "chat.attachment.updated", entityType: "chat_attachment", entityId: attachment.id, payload: { channel_id: channel.id, channel_slug: channel.slug, attachment: attachmentView(attachment), message_id: attachment.message_id } }, client);
+      await client.query("COMMIT");
+      return { channel, attachment: attachmentView(attachment) };
+    } catch (error) { await client.query("ROLLBACK"); throw error; } finally { client.release(); }
   },
 
   heartbeat: async (actor: AuthenticatedUser, channelIdOrSlug: string) => {
@@ -790,10 +922,11 @@ export const communityMessagingService = {
   sendMessage: async (
     actor: AuthenticatedUser,
     channelIdOrSlug: string,
-    input: { body: string; clientMessageId?: string | null; replyToMessageId?: string | null }
+    input: { body: string; clientMessageId?: string | null; replyToMessageId?: string | null; attachmentIds?: string[] }
   ) => {
     const body = sanitizeMessageBody(input.body);
-    if (!body) throw new AppError("Message text is required.", 400, "CHAT_MESSAGE_EMPTY");
+    const attachmentIds = [...new Set(input.attachmentIds ?? [])];
+    if (!body && !attachmentIds.length) throw new AppError("Message text or an image is required.", 400, "CHAT_MESSAGE_EMPTY");
     if (body.length > MESSAGE_MAX_LENGTH) {
       throw new AppError(`Message must be ${MESSAGE_MAX_LENGTH} characters or fewer.`, 400, "CHAT_MESSAGE_TOO_LONG");
     }
@@ -818,7 +951,7 @@ export const communityMessagingService = {
         }
       }
 
-      const blocked = blockedPhrase(body);
+      const blocked = body ? blockedPhrase(body) : null;
       if (blocked) {
         await communityMessagingQueries.createModerationEvent(
           {
@@ -839,7 +972,7 @@ export const communityMessagingService = {
         throw new AppError("New accounts cannot post links in chat yet.", 429, "CHAT_NEW_ACCOUNT_LINK_COOLDOWN");
       }
 
-      const duplicate = await communityMessagingQueries.findRecentDuplicate(
+      const duplicate = body ? await communityMessagingQueries.findRecentDuplicate(
         {
           channelId: channel.id,
           senderUserId: actor.id,
@@ -847,7 +980,7 @@ export const communityMessagingService = {
           since: new Date(Date.now() - DUPLICATE_WINDOW_MS)
         },
         client
-      );
+      ) : null;
       if (duplicate) throw new AppError("That message was already sent recently.", 409, "CHAT_DUPLICATE_MESSAGE");
 
       const recentCount = await communityMessagingQueries.countRecentMessagesForUser(
@@ -900,6 +1033,10 @@ export const communityMessagingService = {
         },
         client
       );
+      if (attachmentIds.length) {
+        const claimed = await communityMessagingQueries.claimAttachments({ ids: attachmentIds, channelId: channel.id, uploaderUserId: actor.id, messageId: message.id }, client);
+        if (claimed.length !== attachmentIds.length) throw new AppError("One or more images expired or are unavailable.", 409, "CHAT_ATTACHMENT_CLAIM_FAILED");
+      }
       await communityMessagingQueries.insertMentions(
         { messageId: message.id, mentions: mentions.map((mention) => ({ userId: mention.userId, text: mention.text })) },
         client
@@ -911,7 +1048,7 @@ export const communityMessagingService = {
       await communityMessagingQueries.markRead({ channelId: channel.id, userId: actor.id, messageId: message.id }, client);
 
       const hydrated = await communityMessagingQueries.findMessageById(message.id, client);
-      const publicMessage = messageView(hydrated ?? message);
+      const publicMessage = (await messageViews([hydrated ?? message], client))[0]!;
       const recipientIds = await communityMessagingQueries.listChannelMemberUserIds(channel.id, client);
       await realtimeEventService.emitForUsers(
         {
@@ -966,7 +1103,7 @@ export const communityMessagingService = {
             senderUserId: actor.id,
             clientMessageId: input.clientMessageId
           }, client);
-          if (existing) return { channel: resolvedChannel, message: messageView(existing) };
+          if (existing) return { channel: resolvedChannel, message: (await messageViews([existing], client))[0]! };
         }
         throw new AppError("That message was already received.", 409, "CHAT_CLIENT_MESSAGE_DUPLICATE");
       }
@@ -1050,7 +1187,7 @@ export const communityMessagingService = {
 
       const hydrated = await communityMessagingQueries.findMessageById(existing.id, client);
       if (!hydrated) throw new AppError("Edited message could not be loaded.", 500, "CHAT_MESSAGE_EDIT_FAILED");
-      const publicMessage = messageView(hydrated);
+      const publicMessage = (await messageViews([hydrated], client))[0]!;
       const recipientIds = await communityMessagingQueries.listChannelMemberUserIds(channel.id, client);
       await realtimeEventService.emitForUsers(
         {
@@ -1104,7 +1241,7 @@ export const communityMessagingService = {
         client
       );
       const hydrated = await communityMessagingQueries.findMessageById(message.id, client);
-      const publicMessage = messageView(hydrated ?? message);
+      const publicMessage = (await messageViews([hydrated ?? message], client))[0]!;
       const recipientIds = await communityMessagingQueries.listChannelMemberUserIds(channel.id, client);
       await realtimeEventService.emitForUsers(
         {
@@ -1237,7 +1374,7 @@ export const communityMessagingService = {
       );
       await communityMessagingQueries.updateChannelLastMessage({ channelId: channel.id, messageId: message.id, messageCreatedAt: message.created_at }, client);
       const hydrated = await communityMessagingQueries.findMessageById(message.id, client);
-      const publicMessage = messageView(hydrated ?? message);
+      const publicMessage = (await messageViews([hydrated ?? message], client))[0]!;
       const recipientIds = await communityMessagingQueries.listChannelMemberUserIds(channel.id, client);
       await realtimeEventService.emitForUsers(
         {
@@ -1606,7 +1743,7 @@ export const communityMessagingService = {
         throw new AppError("Chat message was not found.", 404, "CHAT_MESSAGE_NOT_FOUND");
       }
       return {
-        message: messageView(message),
+        message: (await messageViews([message], client))[0]!,
         edits: await communityMessagingQueries.listMessageEdits(message.id, client)
       };
     } finally {
@@ -1748,7 +1885,7 @@ export const communityMessagingService = {
         await communityMessagingQueries.refreshChannelLastMessage(channel.id, client);
       }
       const hydrated = await communityMessagingQueries.findMessageById(message.id, client);
-      const publicMessage = messageView(hydrated ?? message);
+      const publicMessage = (await messageViews([hydrated ?? message], client))[0]!;
       const pinnedMessages = await communityMessagingQueries.listPinnedMessages(channel.id, client);
       const recipientIds = await communityMessagingQueries.listChannelMemberUserIds(channel.id, client);
       await realtimeEventService.emitForUsers(

@@ -10,6 +10,8 @@ import {
   announcementQuerySchema,
   chatChannelParamsSchema,
   chatMessageParamsSchema,
+  chatAttachmentParamsSchema,
+  chatMediaQuerySchema,
   chatMessageQuerySchema,
   chatMessageSearchQuerySchema,
   chatTypingSchema,
@@ -43,6 +45,9 @@ import {
   respondDmRequestSchema,
   reportChatUserSchema,
   reportChatMessageSchema,
+  reportChatAttachmentSchema,
+  reserveChatAttachmentSchema,
+  completeChatAttachmentSchema,
   sendChatMessageSchema,
   systemChatMessageSchema,
   chatUserTargetSchema,
@@ -68,6 +73,56 @@ communityRouter.post(
   requireRole("moderator"),
   validateRequest({ body: createChatChannelSchema }),
   asyncHandler(communityController.createChatChannel)
+);
+communityRouter.get(
+  "/channels/:channelIdOrSlug/media",
+  requireAuth,
+  validateRequest({ params: chatChannelParamsSchema, query: chatMediaQuerySchema }),
+  asyncHandler(communityController.chatMedia)
+);
+communityRouter.post(
+  "/channels/:channelIdOrSlug/attachments",
+  requireAuth,
+  chatMessageMutationLimiter,
+  validateRequest({ params: chatChannelParamsSchema, body: reserveChatAttachmentSchema }),
+  asyncHandler(communityController.reserveChatAttachment)
+);
+communityRouter.post(
+  "/channels/:channelIdOrSlug/attachments/:attachmentId/complete",
+  requireAuth,
+  validateRequest({ params: chatAttachmentParamsSchema, body: completeChatAttachmentSchema }),
+  asyncHandler(communityController.completeChatAttachment)
+);
+communityRouter.post(
+  "/channels/:channelIdOrSlug/attachments/:attachmentId/cancel",
+  requireAuth,
+  validateRequest({ params: chatAttachmentParamsSchema }),
+  asyncHandler(communityController.cancelChatAttachment)
+);
+communityRouter.get(
+  "/channels/:channelIdOrSlug/attachments/:attachmentId/access",
+  requireAuth,
+  validateRequest({ params: chatAttachmentParamsSchema }),
+  asyncHandler(communityController.chatAttachmentAccess)
+);
+communityRouter.post(
+  "/channels/:channelIdOrSlug/attachments/:attachmentId/report",
+  requireAuth,
+  validateRequest({ params: chatAttachmentParamsSchema, body: reportChatAttachmentSchema }),
+  asyncHandler(communityController.reportChatAttachment)
+);
+communityRouter.post(
+  "/channels/:channelIdOrSlug/attachments/:attachmentId/hide",
+  requireAuth,
+  requireRole("moderator"),
+  validateRequest({ params: chatAttachmentParamsSchema, body: moderateChatMessageSchema }),
+  asyncHandler(communityController.hideChatAttachment)
+);
+communityRouter.post(
+  "/channels/:channelIdOrSlug/attachments/:attachmentId/delete",
+  requireAuth,
+  validateRequest({ params: chatAttachmentParamsSchema, body: moderateChatMessageSchema }),
+  asyncHandler(communityController.deleteChatAttachment)
 );
 communityRouter.get(
   "/chat-moderation",

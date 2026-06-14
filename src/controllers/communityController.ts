@@ -131,6 +131,44 @@ export const communityController = {
     )));
   },
 
+  chatMedia: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.listMedia(requireUser(req), requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"), {
+      before: req.query.before as string | undefined,
+      limit: req.query.limit ? Number(req.query.limit) : undefined
+    })));
+  },
+
+  reserveChatAttachment: async (req: Request, res: Response) => {
+    res.status(201).json(ok(await communityMessagingService.reserveAttachment(requireUser(req), requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"), req.body.original_name)));
+  },
+
+  completeChatAttachment: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.completeAttachment(requireUser(req), requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"), requiredParam(req.params.attachmentId, "attachmentId"), {
+      storageKey: req.body.storage_key, mimeType: req.body.mime_type, byteSize: req.body.byte_size,
+      width: req.body.width, height: req.body.height, sha256: req.body.sha256
+    })));
+  },
+
+  cancelChatAttachment: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.cancelAttachment(requireUser(req), requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"), requiredParam(req.params.attachmentId, "attachmentId"))));
+  },
+
+  chatAttachmentAccess: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.attachmentAccess(requireUser(req), requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"), requiredParam(req.params.attachmentId, "attachmentId"))));
+  },
+
+  reportChatAttachment: async (req: Request, res: Response) => {
+    res.status(201).json(ok(await communityMessagingService.reportAttachment(requireUser(req), requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"), requiredParam(req.params.attachmentId, "attachmentId"), req.body.reason)));
+  },
+
+  hideChatAttachment: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.moderateAttachment(requireUser(req), requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"), requiredParam(req.params.attachmentId, "attachmentId"), "hidden", req.body.reason)));
+  },
+
+  deleteChatAttachment: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.moderateAttachment(requireUser(req), requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"), requiredParam(req.params.attachmentId, "attachmentId"), "deleted", req.body.reason)));
+  },
+
   chatPresence: async (req: Request, res: Response) => {
     res.json(ok(await communityMessagingService.presence(
       requireUser(req),
@@ -208,7 +246,8 @@ export const communityController = {
       {
         body: req.body.body,
         clientMessageId: req.body.client_message_id,
-        replyToMessageId: req.body.reply_to_message_id
+        replyToMessageId: req.body.reply_to_message_id,
+        attachmentIds: req.body.attachment_ids
       }
     );
     res.status(201).json(ok(result));

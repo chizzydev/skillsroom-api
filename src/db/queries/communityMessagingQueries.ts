@@ -14,7 +14,41 @@ export type ChatModerationEventType =
   | "member_muted"
   | "member_unmuted"
   | "channel_locked"
-  | "channel_unlocked";
+  | "channel_unlocked"
+  | "attachment_reported"
+  | "attachment_hidden"
+  | "attachment_deleted";
+
+export type ChatAttachmentStatus = "pending" | "ready" | "attached" | "hidden" | "deleted" | "failed";
+
+export type ChatAttachment = {
+  id: string;
+  channel_id: string;
+  message_id: string | null;
+  uploader_user_id: string | null;
+  attachment_type: "image";
+  status: ChatAttachmentStatus;
+  storage_key: string | null;
+  mime_type: "image/jpeg" | "image/png" | "image/webp" | null;
+  byte_size: number | null;
+  width: number | null;
+  height: number | null;
+  sha256: string | null;
+  original_name: string | null;
+  alt_text: string | null;
+  metadata: JsonRecord;
+  ready_at: string | null;
+  attached_at: string | null;
+  hidden_at: string | null;
+  hidden_by_user_id: string | null;
+  deleted_at: string | null;
+  deleted_by_user_id: string | null;
+  expires_at: string;
+  created_at: string;
+  updated_at: string;
+  uploader_username?: string | null;
+  uploader_display_name?: string | null;
+};
 
 export type ChatChannel = {
   id: string;
@@ -1444,5 +1478,115 @@ export const communityMessagingQueries = {
        LIMIT 150`
     );
     return result.rows;
+  },
+
+  reserveAttachment: async (
+    input: { channelId: string; uploaderUserId: string; originalName?: string | null },
+    db: Queryable = dbPool
+  ): Promise<ChatAttachment> => {
+    const result = await db.query<ChatAttachment>(
+      `INSERT INTO chat_attachments (channel_id, uploader_user_id, original_name)
+       VALUES ($1, $2, $3)
+       RETURNING *`,
+      [input.channelId, input.uploaderUserId, input.originalName ?? null]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Chat attachment reservation failed.");
+    return row;
+  },
+
+  completeAttachment: async (
+    input: { id: string; channelId: string; uploaderUserId: string; storageKey: string; mimeType: ChatAttachment["mime_type"]; byteSize: number; width?: number | null; height?: number | null; sha256: string },
+    db: Queryable = dbPool
+  ): Promise<ChatAttachment | null> => {
+    const result = await db.query<ChatAttachment>(
+      `UPDATE chat_attachments
+       SET status = 'ready', storage_key = $4, mime_type = $5, byte_size = $6,
+           width = $7, height = $8, sha256 = $9, ready_at = NOW(), updated_at = NOW()
+       WHERE id = $1 AND channel_id = $2 AND uploader_user_id = $3
+         AND status = 'pending' AND expires_at > NOW()
+       RETURNING *`,
+      [input.id, input.channelId, input.uploaderUserId, input.storageKey, input.mimeType, input.byteSize, input.width ?? null, input.height ?? null, input.sha256]
+    );
+    return result.rows[0] ?? null;
+  },
+
+  cancelAttachment: async (id: string, channelId: string, uploaderUserId: string, db: Queryable = dbPool) => {
+    const result = await db.query<ChatAttachment>(
+      `UPDATE chat_attachments SET status = 'failed', updated_at = NOW()
+       WHERE id = $1 AND channel_id = $2 AND uploader_user_id = $3
+         AND status IN ('pending', 'ready') AND message_id IS NULL
+       RETURNING *`,
+      [id, channelId, uploaderUserId]
+    );
+    return result.rows[0] ?? null;
+  },
+
+  findAttachmentById: async (id: string, db: Queryable = dbPool): Promise<ChatAttachment | null> => {
+    const result = await db.query<ChatAttachment>(
+      `SELECT a.*, pp.username AS uploader_username, COALESCE(pp.display_name, au.display_name) AS uploader_display_name
+       FROM chat_attachments a
+       LEFT JOIN app_users au ON au.id = a.uploader_user_id
+       LEFT JOIN player_profiles pp ON pp.user_id = a.uploader_user_id
+       WHERE a.id = $1 LIMIT 1`,
+      [id]
+    );
+    return result.rows[0] ?? null;
+  },
+
+  listAttachmentsForMessages: async (messageIds: string[], db: Queryable = dbPool): Promise<ChatAttachment[]> => {
+    if (!messageIds.length) return [];
+    const result = await db.query<ChatAttachment>(
+      `SELECT a.*, pp.username AS uploader_username, COALESCE(pp.display_name, au.display_name) AS uploader_display_name
+       FROM chat_attachments a
+       LEFT JOIN app_users au ON au.id = a.uploader_user_id
+       LEFT JOIN player_profiles pp ON pp.user_id = a.uploader_user_id
+       WHERE a.message_id = ANY($1::uuid[]) AND a.status IN ('attached', 'hidden')
+       ORDER BY a.created_at ASC`,
+      [messageIds]
+    );
+    return result.rows;
+  },
+
+  claimAttachments: async (input: { ids: string[]; channelId: string; uploaderUserId: string; messageId: string }, db: Queryable = dbPool) => {
+    if (!input.ids.length) return [];
+    const result = await db.query<ChatAttachment>(
+      `UPDATE chat_attachments
+       SET status = 'attached', message_id = $4, attached_at = NOW(), updated_at = NOW()
+       WHERE id = ANY($1::uuid[]) AND channel_id = $2 AND uploader_user_id = $3
+         AND status = 'ready' AND message_id IS NULL AND expires_at > NOW()
+       RETURNING *`,
+      [input.ids, input.channelId, input.uploaderUserId, input.messageId]
+    );
+    return result.rows;
+  },
+
+  listChannelMedia: async (channelId: string, before: string | null, limit: number, db: Queryable = dbPool) => {
+    const result = await db.query<ChatAttachment>(
+      `SELECT a.*, pp.username AS uploader_username, COALESCE(pp.display_name, au.display_name) AS uploader_display_name
+       FROM chat_attachments a
+       LEFT JOIN app_users au ON au.id = a.uploader_user_id
+       LEFT JOIN player_profiles pp ON pp.user_id = a.uploader_user_id
+       WHERE a.channel_id = $1 AND a.status = 'attached'
+         AND ($2::timestamptz IS NULL OR a.created_at < $2)
+       ORDER BY a.created_at DESC, a.id DESC LIMIT $3`,
+      [channelId, before, limit]
+    );
+    return result.rows;
+  },
+
+  moderateAttachment: async (input: { id: string; status: "hidden" | "deleted"; actorUserId: string }, db: Queryable = dbPool) => {
+    const result = await db.query<ChatAttachment>(
+      `UPDATE chat_attachments
+       SET status = $2::chat_attachment_status,
+           hidden_at = CASE WHEN $2 = 'hidden' THEN NOW() ELSE hidden_at END,
+           hidden_by_user_id = CASE WHEN $2 = 'hidden' THEN $3 ELSE hidden_by_user_id END,
+           deleted_at = CASE WHEN $2 = 'deleted' THEN NOW() ELSE deleted_at END,
+           deleted_by_user_id = CASE WHEN $2 = 'deleted' THEN $3 ELSE deleted_by_user_id END,
+           updated_at = NOW()
+       WHERE id = $1 AND status IN ('attached', 'hidden') RETURNING *`,
+      [input.id, input.status, input.actorUserId]
+    );
+    return result.rows[0] ?? null;
   }
 };

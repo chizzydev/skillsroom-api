@@ -39,10 +39,11 @@ export const chatMessageSearchQuerySchema = z.object({
 ), { message: "Choose at least one search filter." });
 
 export const sendChatMessageSchema = z.object({
-  body: z.string().trim().min(1).max(1000),
+  body: z.string().trim().max(1000).default(""),
   client_message_id: z.string().trim().min(8).max(80).regex(/^[A-Za-z0-9:_-]+$/).optional(),
-  reply_to_message_id: z.string().uuid().optional()
-});
+  reply_to_message_id: z.string().uuid().optional(),
+  attachment_ids: z.array(z.string().uuid()).max(4).default([])
+}).refine((value) => Boolean(value.body || value.attachment_ids.length), { message: "Message text or an image is required." });
 
 export const editChatMessageSchema = z.object({
   body: z.string().trim().min(1).max(1000)
@@ -75,6 +76,32 @@ export const createChatChannelSchema = z.object({
 
 export const chatMessageParamsSchema = chatChannelParamsSchema.extend({
   messageId: z.string().uuid()
+});
+
+export const chatAttachmentParamsSchema = chatChannelParamsSchema.extend({
+  attachmentId: z.string().uuid()
+});
+
+export const reserveChatAttachmentSchema = z.object({
+  original_name: z.string().trim().min(1).max(180).optional()
+});
+
+export const completeChatAttachmentSchema = z.object({
+  storage_key: z.string().trim().regex(/^chat-image-v1_[0-9a-f-]{36}\.(jpg|png|webp)$/),
+  mime_type: z.enum(["image/jpeg", "image/png", "image/webp"]),
+  byte_size: z.number().int().min(1).max(8 * 1024 * 1024),
+  width: z.number().int().min(1).max(12000).optional(),
+  height: z.number().int().min(1).max(12000).optional(),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/)
+});
+
+export const chatMediaQuerySchema = z.object({
+  before: z.string().datetime({ offset: true }).optional(),
+  limit: z.coerce.number().int().min(1).max(60).optional()
+});
+
+export const reportChatAttachmentSchema = z.object({
+  reason: z.string().trim().min(3).max(500)
 });
 
 export const reportChatMessageSchema = z.object({
