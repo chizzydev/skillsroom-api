@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   announcementQuerySchema,
   chatChannelParamsSchema,
+  chatMessageSearchQuerySchema,
   pinChatMessageSchema,
   createAnnouncementSchema,
   createLivestreamSchema,
@@ -31,6 +32,20 @@ describe("communityValidator", () => {
   it("trims valid message edits and rejects empty edits", () => {
     expect(editChatMessageSchema.parse({ body: "  updated message  " }).body).toBe("updated message");
     expect(() => editChatMessageSchema.parse({ body: "   " })).toThrow();
+  });
+
+  it("accepts combined chat search filters and requires at least one", () => {
+    const parsed = chatMessageSearchQuerySchema.parse({
+      q: "final round",
+      mentions: "me",
+      links: "true",
+      date_from: "2026-06-01",
+      limit: "20"
+    });
+
+    expect(parsed.links).toBe(true);
+    expect(parsed.limit).toBe(20);
+    expect(() => chatMessageSearchQuerySchema.parse({})).toThrow();
   });
 
   it("accepts room invites", () => {

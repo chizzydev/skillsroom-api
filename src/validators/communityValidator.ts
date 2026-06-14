@@ -20,8 +20,23 @@ export const chatChannelParamsSchema = z.object({
 export const chatMessageQuerySchema = z.object({
   before: z.string().datetime({ offset: true }).optional(),
   after: z.string().datetime({ offset: true }).optional(),
+  cursor: z.string().trim().min(8).max(240).regex(/^[A-Za-z0-9_-]+$/).optional(),
   limit: z.coerce.number().int().min(1).max(100).optional()
 });
+
+export const chatMessageSearchQuerySchema = z.object({
+  q: z.string().trim().min(1).max(120).optional(),
+  user: z.string().trim().min(1).max(160).optional(),
+  date_from: z.string().date().optional(),
+  date_to: z.string().date().optional(),
+  mentions: z.enum(["any", "me"]).optional(),
+  links: z.coerce.boolean().optional(),
+  pinned: z.coerce.boolean().optional(),
+  cursor: z.string().trim().min(8).max(240).regex(/^[A-Za-z0-9_-]+$/).optional(),
+  limit: z.coerce.number().int().min(1).max(50).optional()
+}).refine((value) => Boolean(
+  value.q || value.user || value.date_from || value.date_to || value.mentions || value.links || value.pinned
+), { message: "Choose at least one search filter." });
 
 export const sendChatMessageSchema = z.object({
   body: z.string().trim().min(1).max(1000),

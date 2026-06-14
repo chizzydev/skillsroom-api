@@ -99,8 +99,35 @@ export const communityController = {
       {
         before: req.query.before as string | undefined,
         after: req.query.after as string | undefined,
+        cursor: req.query.cursor as string | undefined,
         limit: req.query.limit ? Number(req.query.limit) : undefined
       }
+    )));
+  },
+
+  searchChatMessages: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.searchMessages(
+      requireUser(req),
+      requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
+      {
+        q: req.query.q as string | undefined,
+        user: req.query.user as string | undefined,
+        dateFrom: req.query.date_from as string | undefined,
+        dateTo: req.query.date_to as string | undefined,
+        mentions: req.query.mentions as "any" | "me" | undefined,
+        links: req.query.links === undefined ? undefined : String(req.query.links) === "true",
+        pinned: req.query.pinned === undefined ? undefined : String(req.query.pinned) === "true",
+        cursor: req.query.cursor as string | undefined,
+        limit: req.query.limit ? Number(req.query.limit) : undefined
+      }
+    )));
+  },
+
+  chatMessageContext: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.messageContext(
+      requireUser(req),
+      requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
+      requiredParam(req.params.messageId, "messageId")
     )));
   },
 

@@ -11,6 +11,7 @@ import {
   chatChannelParamsSchema,
   chatMessageParamsSchema,
   chatMessageQuerySchema,
+  chatMessageSearchQuerySchema,
   chatTypingSchema,
   clanParamsSchema,
   clanQuerySchema,
@@ -111,6 +112,18 @@ communityRouter.post(
   requireAuth,
   validateRequest({ body: reportChatUserSchema }),
   asyncHandler(communityController.reportChatUser)
+);
+communityRouter.get(
+  "/channels/:channelIdOrSlug/messages/search",
+  requireAuth,
+  validateRequest({ params: chatChannelParamsSchema, query: chatMessageSearchQuerySchema }),
+  asyncHandler(communityController.searchChatMessages)
+);
+communityRouter.get(
+  "/channels/:channelIdOrSlug/messages/:messageId/context",
+  requireAuth,
+  validateRequest({ params: chatMessageParamsSchema }),
+  asyncHandler(communityController.chatMessageContext)
 );
 communityRouter.get(
   "/channels/:channelIdOrSlug/messages",

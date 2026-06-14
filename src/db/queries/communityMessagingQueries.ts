@@ -427,9 +427,19 @@ export const communityMessagingQueries = {
   },
 
   listMessages: async (
-    input: { channelId: string; before?: string | null; after?: string | null; limit: number; viewerUserId?: string | null },
+    input: {
+      channelId: string;
+      before?: string | null;
+      after?: string | null;
+      cursorCreatedAt?: string | null;
+      cursorId?: string | null;
+      limit: number;
+      viewerUserId?: string | null;
+    },
     db: Queryable = dbPool
   ): Promise<ChatMessage[]> => {
+    const ascending = Boolean(input.after) && !input.before && !input.cursorCreatedAt;
+    const orderDirection = ascending ? "ASC" : "DESC";
     const result = await db.query<ChatMessage>(
       `SELECT
          msg.*,
@@ -490,11 +500,124 @@ export const communityMessagingQueries = {
          AND msg.status IN ('visible', 'deleted')
          AND ($2::timestamptz IS NULL OR msg.created_at < $2)
          AND ($3::timestamptz IS NULL OR msg.created_at > $3)
-       ORDER BY msg.created_at DESC, msg.id DESC
+         AND ($6::timestamptz IS NULL OR (msg.created_at, msg.id) < ($6::timestamptz, $7::uuid))
+       ORDER BY msg.created_at ${orderDirection}, msg.id ${orderDirection}
        LIMIT $4`,
-      [input.channelId, input.before ?? null, input.after ?? null, input.limit, input.viewerUserId ?? null]
+      [
+        input.channelId,
+        input.before ?? null,
+        input.after ?? null,
+        input.limit,
+        input.viewerUserId ?? null,
+        input.cursorCreatedAt ?? null,
+        input.cursorId ?? null
+      ]
     );
-    return result.rows.reverse();
+    return ascending ? result.rows : result.rows.reverse();
+  },
+
+  searchMessages: async (
+    input: {
+      channelId: string;
+      viewerUserId: string;
+      query?: string | null;
+      sender?: string | null;
+      dateFrom?: string | null;
+      dateToExclusive?: string | null;
+      mentions?: "any" | "me" | null;
+      links?: boolean | null;
+      pinned?: boolean | null;
+      cursorCreatedAt?: string | null;
+      cursorId?: string | null;
+      limit: number;
+    },
+    db: Queryable = dbPool
+  ): Promise<ChatMessage[]> => {
+    const result = await db.query<ChatMessage>(
+      `SELECT
+         msg.*,
+         CASE
+           WHEN au.status = 'active'
+             AND COALESCE(au.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
+           THEN pp.username
+           ELSE NULL
+         END AS sender_username,
+         CASE
+           WHEN au.status = 'active'
+             AND COALESCE(au.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
+           THEN COALESCE(pp.display_name, au.display_name, INITCAP(${safeAccountLabelSql("au")}))
+           ELSE NULL
+         END AS sender_display_name,
+         CASE WHEN reply.status = 'deleted' THEN 'This message was deleted.' ELSE reply.body END AS reply_to_body,
+         reply.status AS reply_to_status,
+         reply.sender_user_id AS reply_to_sender_user_id,
+         COALESCE(reply_profile.display_name, reply_profile.username, reply_user.display_name, INITCAP(${safeAccountLabelSql("reply_user")}), CASE WHEN reply.id IS NULL THEN NULL ELSE 'Skillsroom player' END) AS reply_to_sender_label,
+         COALESCE(reaction_summary.reactions, '[]'::jsonb) AS reactions,
+         pin.pinned_at,
+         pin.pinned_by_user_id
+       FROM chat_messages msg
+       LEFT JOIN app_users au ON au.id = msg.sender_user_id
+       LEFT JOIN player_profiles pp ON pp.user_id = msg.sender_user_id
+       LEFT JOIN chat_messages reply ON reply.id = msg.reply_to_message_id
+       LEFT JOIN app_users reply_user ON reply_user.id = reply.sender_user_id
+       LEFT JOIN player_profiles reply_profile
+         ON reply_profile.user_id = reply.sender_user_id
+        AND reply_user.status = 'active'
+        AND COALESCE(reply_user.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
+       LEFT JOIN LATERAL (
+         SELECT jsonb_agg(
+           jsonb_build_object(
+             'reaction', grouped.reaction,
+             'count', grouped.count,
+             'reacted_by_me', grouped.reacted_by_me
+           ) ORDER BY grouped.count DESC, grouped.reaction ASC
+         ) AS reactions
+         FROM (
+           SELECT reaction, COUNT(*)::int AS count, BOOL_OR(user_id = $13) AS reacted_by_me
+           FROM chat_message_reactions
+           WHERE message_id = msg.id
+           GROUP BY reaction
+         ) grouped
+       ) reaction_summary ON TRUE
+       LEFT JOIN chat_pinned_messages pin
+         ON pin.message_id = msg.id
+        AND pin.channel_id = msg.channel_id
+        AND pin.unpinned_at IS NULL
+        AND (pin.expires_at IS NULL OR pin.expires_at > NOW())
+       WHERE msg.channel_id = $1
+         AND msg.status = 'visible'
+         AND ($2::text IS NULL OR msg.search_vector @@ websearch_to_tsquery('simple', $2) OR msg.body ILIKE '%' || $2 || '%')
+         AND ($3::text IS NULL OR msg.sender_user_id = $3 OR LOWER(pp.username) = LOWER($3))
+         AND ($4::timestamptz IS NULL OR msg.created_at >= $4)
+         AND ($5::timestamptz IS NULL OR msg.created_at < $5)
+         AND ($6::text IS NULL
+           OR ($6 = 'any' AND EXISTS (SELECT 1 FROM chat_message_mentions mention WHERE mention.message_id = msg.id))
+           OR ($6 = 'me' AND EXISTS (
+             SELECT 1 FROM chat_message_mentions mention
+             WHERE mention.message_id = msg.id AND mention.mentioned_user_id = $7
+           )))
+         AND ($8::boolean IS NULL OR $8 = FALSE OR msg.link_preview ? 'url')
+         AND ($9::boolean IS NULL OR $9 = FALSE OR pin.id IS NOT NULL)
+         AND ($10::timestamptz IS NULL OR (msg.created_at, msg.id) < ($10::timestamptz, $11::uuid))
+       ORDER BY msg.created_at DESC, msg.id DESC
+       LIMIT $12`,
+      [
+        input.channelId,
+        input.query ?? null,
+        input.sender ?? null,
+        input.dateFrom ?? null,
+        input.dateToExclusive ?? null,
+        input.mentions ?? null,
+        input.viewerUserId,
+        input.links ?? null,
+        input.pinned ?? null,
+        input.cursorCreatedAt ?? null,
+        input.cursorId ?? null,
+        input.limit,
+        input.viewerUserId
+      ]
+    );
+    return result.rows;
   },
 
   findMessageById: async (messageId: string, db: Queryable = dbPool): Promise<ChatMessage | null> => {
@@ -552,6 +675,23 @@ export const communityMessagingQueries = {
       [messageId]
     );
     return result.rows[0] ?? null;
+  },
+
+  findMessageByClientId: async (
+    input: { channelId: string; senderUserId: string; clientMessageId: string },
+    db: Queryable = dbPool
+  ): Promise<ChatMessage | null> => {
+    const result = await db.query<{ id: string }>(
+      `SELECT id
+       FROM chat_messages
+       WHERE channel_id = $1
+         AND sender_user_id = $2
+         AND client_message_id = $3
+       LIMIT 1`,
+      [input.channelId, input.senderUserId, input.clientMessageId]
+    );
+    const messageId = result.rows[0]?.id;
+    return messageId ? communityMessagingQueries.findMessageById(messageId, db) : null;
   },
 
   findRecentDuplicate: async (
