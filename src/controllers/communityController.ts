@@ -77,6 +77,54 @@ export const communityController = {
     res.json(ok(await communityMessagingService.listChannels(requireUser(req))));
   },
 
+  chatChannelControls: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.channelControls(
+      requireUser(req),
+      requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug")
+    )));
+  },
+
+  updateChatNotificationControls: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.updateChannelNotificationControls(
+      requireUser(req),
+      requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
+      {
+        notificationLevel: req.body.notification_level,
+        dmNotificationLevel: req.body.dm_notification_level,
+        pushEnabled: req.body.push_enabled
+      }
+    )));
+  },
+
+  updateChatChannelControls: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.updateChannelControls(
+      requireUser(req),
+      requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
+      {
+        slowModeSeconds: req.body.slow_mode_seconds,
+        lockdownMinutes: req.body.lockdown_minutes,
+        lockdownReason: req.body.lockdown_reason,
+        unlock: req.body.unlock
+      }
+    )));
+  },
+
+  chatPushSubscriptions: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.pushSubscriptions(requireUser(req))));
+  },
+
+  registerChatPushSubscription: async (req: Request, res: Response) => {
+    res.status(201).json(ok(await communityMessagingService.registerPushSubscription(
+      requireUser(req),
+      {
+        endpoint: req.body.endpoint,
+        keys: req.body.keys,
+        enabled: req.body.enabled,
+        userAgent: req.headers["user-agent"] ?? null
+      }
+    )));
+  },
+
   createChatChannel: async (req: Request, res: Response) => {
     const result = await communityMessagingService.createChannel(requireUser(req), {
       channelType: req.body.channel_type,
@@ -129,6 +177,47 @@ export const communityController = {
       requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
       requiredParam(req.params.messageId, "messageId")
     )));
+  },
+
+  chatThread: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.thread(
+      requireUser(req),
+      requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
+      requiredParam(req.params.messageId, "messageId")
+    )));
+  },
+
+  chatReactionDetails: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.reactionDetails(
+      requireUser(req),
+      requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
+      requiredParam(req.params.messageId, "messageId")
+    )));
+  },
+
+  forwardChatMessage: async (req: Request, res: Response) => {
+    res.status(201).json(ok(await communityMessagingService.forwardMessage(
+      requireUser(req),
+      requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
+      requiredParam(req.params.messageId, "messageId"),
+      req.body.destination_channel
+    )));
+  },
+
+  toggleChatBookmark: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.toggleBookmark(
+      requireUser(req),
+      requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
+      requiredParam(req.params.messageId, "messageId")
+    )));
+  },
+
+  chatBookmarks: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.listBookmarks(requireUser(req))));
+  },
+
+  chatMentionUsers: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.mentionUsers(requireUser(req), String(req.query.q ?? ""))));
   },
 
   chatMedia: async (req: Request, res: Response) => {
@@ -227,6 +316,17 @@ export const communityController = {
     })));
   },
 
+  blockedChatUsers: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.blockedUsers(requireUser(req))));
+  },
+
+  unblockChatUser: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.unblockUser(
+      requireUser(req),
+      requiredParam(req.params.blockedUserId, "blockedUserId")
+    )));
+  },
+
   reportChatUser: async (req: Request, res: Response) => {
     res.status(201).json(ok(await communityMessagingService.reportUser(requireUser(req), {
       userId: req.body.user_id,
@@ -251,6 +351,51 @@ export const communityController = {
       }
     );
     res.status(201).json(ok(result));
+  },
+
+  createChatPoll: async (req: Request, res: Response) => {
+    res.status(201).json(ok(await communityMessagingService.createPoll(
+      requireUser(req),
+      requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
+      {
+        question: req.body.question,
+        options: req.body.options,
+        allowMultiple: req.body.allow_multiple,
+        closesAt: req.body.closes_at
+      }
+    )));
+  },
+
+  voteChatPoll: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.votePoll(
+      requireUser(req),
+      requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
+      requiredParam(req.params.messageId, "messageId"),
+      req.body.option_ids
+    )));
+  },
+
+  scheduledChatAnnouncements: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.scheduledAnnouncements(
+      requireUser(req),
+      requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug")
+    )));
+  },
+
+  scheduleChatAnnouncement: async (req: Request, res: Response) => {
+    res.status(201).json(ok(await communityMessagingService.scheduleAnnouncement(
+      requireUser(req),
+      requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
+      { body: req.body.body, scheduledFor: req.body.scheduled_for }
+    )));
+  },
+
+  cancelScheduledChatAnnouncement: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.cancelScheduledAnnouncement(
+      requireUser(req),
+      requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
+      requiredParam(req.params.announcementId, "announcementId")
+    )));
   },
 
   editChatMessage: async (req: Request, res: Response) => {

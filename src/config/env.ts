@@ -33,7 +33,10 @@ const envSchema = z.object({
   DEV_AUTH_SECRET: z.string().default("skill-rooms-local-dev-secret-change-before-production"),
   ADMIN_STEP_UP_REQUIRED: z.coerce.boolean().default(false),
   ADMIN_STEP_UP_SECRET: z.string().default("skill-rooms-local-step-up-secret-change-before-production"),
-  CHAT_MESSAGE_EDIT_WINDOW_MINUTES: z.coerce.number().int().min(1).max(1440).default(15)
+  CHAT_MESSAGE_EDIT_WINDOW_MINUTES: z.coerce.number().int().min(1).max(1440).default(15),
+  WEB_PUSH_PUBLIC_KEY: z.string().min(1).optional(),
+  WEB_PUSH_PRIVATE_KEY: z.string().min(1).optional(),
+  WEB_PUSH_SUBJECT: z.string().default("mailto:support@skillsroom.xyz")
 });
 
 export const env = envSchema.parse(process.env);

@@ -6,6 +6,7 @@ export type ChatChannelType = "lobby" | "game" | "tournament" | "match_room" | "
 export type ChatChannelVisibility = "public" | "members" | "private";
 export type ChatChannelStatus = "active" | "archived" | "locked";
 export type ChatMembershipStatus = "active" | "muted" | "left" | "removed" | "blocked";
+export type ChatNotificationLevel = "all" | "mentions" | "none";
 export type ChatMessageStatus = "visible" | "hidden" | "deleted" | "flagged";
 export type ChatModerationEventType =
   | "message_hidden"
@@ -76,6 +77,13 @@ export type ChatChannel = {
   last_message_body?: string | null;
   last_message_sender_label?: string | null;
   last_message_sender_user_id?: string | null;
+  slow_mode_seconds: number;
+  lockdown_until: string | null;
+  lockdown_reason: string | null;
+  locked_by_user_id: string | null;
+  membership_notification_level?: ChatNotificationLevel | null;
+  membership_dm_notification_level?: ChatNotificationLevel | null;
+  membership_push_enabled?: boolean | null;
 };
 
 export type ChatMembership = {
@@ -88,6 +96,9 @@ export type ChatMembership = {
   last_read_message_id: string | null;
   last_read_at: string | null;
   last_seen_at: string | null;
+  notification_level: ChatNotificationLevel;
+  dm_notification_level: ChatNotificationLevel;
+  push_enabled: boolean;
   metadata: JsonRecord;
   joined_at: string;
   left_at: string | null;
@@ -104,6 +115,9 @@ export type ChatMessage = {
   body_hash: string;
   client_message_id: string | null;
   reply_to_message_id: string | null;
+  thread_root_message_id: string | null;
+  forwarded_from_message_id: string | null;
+  forwarded_from_channel_id: string | null;
   mentions: JsonRecord[];
   link_preview: JsonRecord;
   metadata: JsonRecord;
@@ -124,6 +138,56 @@ export type ChatMessage = {
   reactions?: ChatMessageReactionSummary[];
   pinned_at?: string | null;
   pinned_by_user_id?: string | null;
+};
+
+export type ChatPollOption = {
+  id: string;
+  poll_id: string;
+  option_order: number;
+  label: string;
+  vote_count: number;
+  voted_by_me: boolean;
+};
+
+export type ChatPoll = {
+  id: string;
+  channel_id: string;
+  message_id: string;
+  created_by_user_id: string | null;
+  question: string;
+  allow_multiple: boolean;
+  status: "open" | "closed" | "cancelled";
+  closes_at: string | null;
+  closed_at: string | null;
+  created_at: string;
+  updated_at: string;
+  options: ChatPollOption[];
+  total_votes: number;
+};
+
+export type ChatReactionMember = {
+  user_id: string;
+  reaction: string;
+  created_at: string;
+  username: string | null;
+  display_name: string | null;
+};
+
+export type ScheduledChatAnnouncement = {
+  id: string;
+  channel_id: string;
+  created_by_user_id: string | null;
+  body: string;
+  scheduled_for: string;
+  status: "scheduled" | "publishing" | "published" | "cancelled" | "failed";
+  published_message_id: string | null;
+  claimed_at: string | null;
+  published_at: string | null;
+  cancelled_at: string | null;
+  failure_reason: string | null;
+  metadata: JsonRecord;
+  created_at: string;
+  updated_at: string;
 };
 
 export type ChatMessageReactionSummary = {
@@ -230,6 +294,21 @@ export type ChatUserBlock = {
   blocker_display_name?: string | null;
   blocked_username?: string | null;
   blocked_display_name?: string | null;
+};
+
+export type ChatPushSubscription = {
+  id: string;
+  user_id: string;
+  endpoint: string;
+  keys: JsonRecord;
+  user_agent: string | null;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ChatPushRecipient = ChatPushSubscription & {
+  notification_user_id: string;
 };
 
 export const communityMessagingQueries = {
@@ -343,6 +422,9 @@ export const communityMessagingQueries = {
          m.role AS membership_role,
          m.last_read_at AS membership_last_read_at,
          m.last_seen_at AS membership_last_seen_at,
+         m.notification_level AS membership_notification_level,
+         m.dm_notification_level AS membership_dm_notification_level,
+         m.push_enabled AS membership_push_enabled,
          last_msg.body AS last_message_body,
          last_msg.sender_user_id AS last_message_sender_user_id,
          COALESCE(last_sender_profile.display_name, last_sender_profile.username, last_sender.display_name, INITCAP(${safeAccountLabelSql("last_sender")}), CASE WHEN last_msg.id IS NULL THEN NULL ELSE 'Skillsroom player' END) AS last_message_sender_label,
@@ -445,6 +527,84 @@ export const communityMessagingQueries = {
        WHERE channel_id = $1 AND user_id = $2
        LIMIT 1`,
       [channelId, userId]
+    );
+    return result.rows[0] ?? null;
+  },
+
+  updateMembershipControls: async (
+    input: {
+      channelId: string;
+      userId: string;
+      notificationLevel: ChatNotificationLevel;
+      dmNotificationLevel?: ChatNotificationLevel;
+      pushEnabled: boolean;
+    },
+    db: Queryable = dbPool
+  ): Promise<ChatMembership> => {
+    const result = await db.query<ChatMembership>(
+      `INSERT INTO chat_memberships (
+         channel_id,
+         user_id,
+         notification_level,
+         dm_notification_level,
+         push_enabled
+       )
+       VALUES ($1, $2, $3, COALESCE($4, $3), $5)
+       ON CONFLICT (channel_id, user_id) DO UPDATE
+         SET notification_level = EXCLUDED.notification_level,
+             dm_notification_level = EXCLUDED.dm_notification_level,
+             push_enabled = EXCLUDED.push_enabled,
+             updated_at = NOW()
+       RETURNING *`,
+      [input.channelId, input.userId, input.notificationLevel, input.dmNotificationLevel ?? null, input.pushEnabled]
+    );
+
+    const row = result.rows[0];
+    if (!row) throw new Error("Chat membership controls update failed.");
+    return row;
+  },
+
+  updateChannelControls: async (
+    input: {
+      channelId: string;
+      slowModeSeconds: number;
+      lockdownUntil?: Date | null;
+      lockdownReason?: string | null;
+      lockedByUserId?: string | null;
+    },
+    db: Queryable = dbPool
+  ): Promise<ChatChannel> => {
+    const result = await db.query<ChatChannel>(
+      `UPDATE chat_channels
+       SET slow_mode_seconds = $2,
+           lockdown_until = $3,
+           lockdown_reason = $4,
+           locked_by_user_id = $5,
+           status = CASE WHEN $3::timestamptz IS NOT NULL AND $3::timestamptz > NOW() THEN 'locked'::chat_channel_status ELSE 'active'::chat_channel_status END,
+           updated_at = NOW()
+       WHERE id = $1
+       RETURNING *`,
+      [input.channelId, input.slowModeSeconds, input.lockdownUntil ?? null, input.lockdownReason ?? null, input.lockedByUserId ?? null]
+    );
+
+    const row = result.rows[0];
+    if (!row) throw new Error("Chat channel controls update failed.");
+    return row;
+  },
+
+  findLastVisibleMessageByUser: async (
+    input: { channelId: string; senderUserId: string },
+    db: Queryable = dbPool
+  ): Promise<Pick<ChatMessage, "id" | "created_at"> | null> => {
+    const result = await db.query<Pick<ChatMessage, "id" | "created_at">>(
+      `SELECT id, created_at
+       FROM chat_messages
+       WHERE channel_id = $1
+         AND sender_user_id = $2
+         AND status = 'visible'
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [input.channelId, input.senderUserId]
     );
     return result.rows[0] ?? null;
   },
@@ -786,6 +946,9 @@ export const communityMessagingQueries = {
       bodyHash: string;
       clientMessageId?: string | null;
       replyToMessageId?: string | null;
+      threadRootMessageId?: string | null;
+      forwardedFromMessageId?: string | null;
+      forwardedFromChannelId?: string | null;
       mentions?: JsonRecord[];
       linkPreview?: JsonRecord;
       metadata?: JsonRecord;
@@ -802,11 +965,14 @@ export const communityMessagingQueries = {
          body_hash,
          client_message_id,
          reply_to_message_id,
+         thread_root_message_id,
+         forwarded_from_message_id,
+         forwarded_from_channel_id,
          mentions,
          link_preview,
          metadata
        )
-       VALUES ($1, $2, COALESCE($3::chat_message_kind, 'user'::chat_message_kind), $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10::jsonb)
+       VALUES ($1, $2, COALESCE($3::chat_message_kind, 'user'::chat_message_kind), $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, $13::jsonb)
        RETURNING *`,
       [
         input.channelId,
@@ -816,6 +982,9 @@ export const communityMessagingQueries = {
         input.bodyHash,
         input.clientMessageId ?? null,
         input.replyToMessageId ?? null,
+        input.threadRootMessageId ?? null,
+        input.forwardedFromMessageId ?? null,
+        input.forwardedFromChannelId ?? null,
         JSON.stringify(input.mentions ?? []),
         JSON.stringify(input.linkPreview ?? {}),
         JSON.stringify(input.metadata ?? {})
@@ -1425,6 +1594,115 @@ export const communityMessagingQueries = {
     return row;
   },
 
+  unblockUser: async (
+    input: { blockerUserId: string; blockedUserId: string },
+    db: Queryable = dbPool
+  ): Promise<boolean> => {
+    const result = await db.query(
+      `DELETE FROM chat_user_blocks
+       WHERE blocker_user_id = $1
+         AND blocked_user_id = $2`,
+      [input.blockerUserId, input.blockedUserId]
+    );
+    return (result.rowCount ?? 0) > 0;
+  },
+
+  listBlocksForUser: async (userId: string, db: Queryable = dbPool): Promise<ChatUserBlock[]> => {
+    const result = await db.query<ChatUserBlock>(
+      `SELECT
+         b.*,
+         blocker_profile.username AS blocker_username,
+         blocker_profile.display_name AS blocker_display_name,
+         blocked_profile.username AS blocked_username,
+         blocked_profile.display_name AS blocked_display_name
+       FROM chat_user_blocks b
+       LEFT JOIN player_profiles blocker_profile ON blocker_profile.user_id = b.blocker_user_id
+       LEFT JOIN player_profiles blocked_profile ON blocked_profile.user_id = b.blocked_user_id
+       WHERE b.blocker_user_id = $1
+       ORDER BY b.created_at DESC
+       LIMIT 100`,
+      [userId]
+    );
+    return result.rows;
+  },
+
+  upsertPushSubscription: async (
+    input: { userId: string; endpoint: string; keys: JsonRecord; userAgent?: string | null; enabled?: boolean },
+    db: Queryable = dbPool
+  ): Promise<ChatPushSubscription> => {
+    const result = await db.query<ChatPushSubscription>(
+      `INSERT INTO chat_push_subscriptions (user_id, endpoint, keys, user_agent, enabled)
+       VALUES ($1, $2, $3::jsonb, $4, COALESCE($5, true))
+       ON CONFLICT (user_id, endpoint) DO UPDATE
+         SET keys = EXCLUDED.keys,
+             user_agent = EXCLUDED.user_agent,
+             enabled = EXCLUDED.enabled,
+             updated_at = NOW()
+       RETURNING *`,
+      [input.userId, input.endpoint, JSON.stringify(input.keys), input.userAgent ?? null, input.enabled ?? true]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Chat push subscription upsert failed.");
+    return row;
+  },
+
+  listPushSubscriptionsForUser: async (userId: string, db: Queryable = dbPool): Promise<ChatPushSubscription[]> => {
+    const result = await db.query<ChatPushSubscription>(
+      `SELECT *
+       FROM chat_push_subscriptions
+       WHERE user_id = $1
+       ORDER BY enabled DESC, updated_at DESC
+       LIMIT 20`,
+      [userId]
+    );
+    return result.rows;
+  },
+
+  listPushRecipientsForMessage: async (
+    input: { channelId: string; channelType: ChatChannelType; senderUserId: string; mentionedUserIds: string[] },
+    db: Queryable = dbPool
+  ): Promise<ChatPushRecipient[]> => {
+    const result = await db.query<ChatPushRecipient>(
+      `SELECT ps.*, membership.user_id AS notification_user_id
+       FROM chat_memberships membership
+       INNER JOIN chat_push_subscriptions ps
+         ON ps.user_id = membership.user_id
+        AND ps.enabled = true
+       WHERE membership.channel_id = $1
+         AND membership.status = 'active'
+         AND membership.push_enabled = true
+         AND membership.user_id <> $2
+         AND (
+           CASE WHEN $3 = 'dm'
+             THEN membership.dm_notification_level
+             ELSE membership.notification_level
+           END
+         ) <> 'none'
+         AND (
+           (
+             CASE WHEN $3 = 'dm'
+               THEN membership.dm_notification_level
+               ELSE membership.notification_level
+             END
+           ) = 'all'
+           OR membership.user_id = ANY($4::text[])
+         )
+       ORDER BY ps.updated_at DESC`,
+      [input.channelId, input.senderUserId, input.channelType, input.mentionedUserIds]
+    );
+    return result.rows;
+  },
+
+  disablePushSubscription: async (endpoint: string, db: Queryable = dbPool): Promise<void> => {
+    await db.query(
+      `UPDATE chat_push_subscriptions
+       SET enabled = false,
+           updated_at = NOW()
+       WHERE endpoint = $1`,
+      [endpoint]
+    );
+  },
+
   listBlocksForAdmin: async (db: Queryable = dbPool): Promise<ChatUserBlock[]> => {
     const result = await db.query<ChatUserBlock>(
       `SELECT
@@ -1588,5 +1866,209 @@ export const communityMessagingQueries = {
       [input.id, input.status, input.actorUserId]
     );
     return result.rows[0] ?? null;
+  },
+
+  listThreadMessages: async (channelId: string, rootMessageId: string, viewerUserId: string, db: Queryable = dbPool) => {
+    const result = await db.query<{ id: string }>(
+      `SELECT id FROM chat_messages
+       WHERE channel_id = $1
+         AND status IN ('visible', 'deleted')
+         AND (id = $2 OR thread_root_message_id = $2)
+       ORDER BY created_at ASC, id ASC`,
+      [channelId, rootMessageId]
+    );
+    const messages: ChatMessage[] = [];
+    for (const row of result.rows) {
+      const message = await communityMessagingQueries.findMessageById(row.id, db);
+      if (message) messages.push(message);
+    }
+    return messages;
+  },
+
+  threadReplyCounts: async (messageIds: string[], db: Queryable = dbPool) => {
+    if (!messageIds.length) return new Map<string, number>();
+    const result = await db.query<{ root_id: string; count: number }>(
+      `SELECT thread_root_message_id AS root_id, COUNT(*)::int AS count
+       FROM chat_messages
+       WHERE thread_root_message_id = ANY($1::uuid[]) AND status IN ('visible', 'deleted')
+       GROUP BY thread_root_message_id`,
+      [messageIds]
+    );
+    return new Map(result.rows.map((row) => [row.root_id, row.count]));
+  },
+
+  toggleBookmark: async (input: { userId: string; messageId: string; channelId: string }, db: Queryable = dbPool) => {
+    const deleted = await db.query(`DELETE FROM chat_message_bookmarks WHERE user_id = $1 AND message_id = $2`, [input.userId, input.messageId]);
+    if ((deleted.rowCount ?? 0) > 0) return { bookmarked: false };
+    await db.query(
+      `INSERT INTO chat_message_bookmarks (user_id, message_id, channel_id)
+       VALUES ($1, $2, $3) ON CONFLICT (user_id, message_id) DO NOTHING`,
+      [input.userId, input.messageId, input.channelId]
+    );
+    return { bookmarked: true };
+  },
+
+  bookmarkedMessageIds: async (userId: string, messageIds: string[], db: Queryable = dbPool) => {
+    if (!messageIds.length) return new Set<string>();
+    const result = await db.query<{ message_id: string }>(
+      `SELECT message_id FROM chat_message_bookmarks WHERE user_id = $1 AND message_id = ANY($2::uuid[])`,
+      [userId, messageIds]
+    );
+    return new Set(result.rows.map((row) => row.message_id));
+  },
+
+  listBookmarks: async (userId: string, limit: number, db: Queryable = dbPool) => {
+    const result = await db.query<{ message_id: string; channel_slug: string; channel_title: string; bookmarked_at: string }>(
+      `SELECT b.message_id, c.slug AS channel_slug, c.title AS channel_title, b.created_at AS bookmarked_at
+       FROM chat_message_bookmarks b
+       INNER JOIN chat_channels c ON c.id = b.channel_id
+       INNER JOIN chat_messages m ON m.id = b.message_id
+       WHERE b.user_id = $1 AND m.status IN ('visible', 'deleted')
+       ORDER BY b.created_at DESC LIMIT $2`,
+      [userId, limit]
+    );
+    return result.rows;
+  },
+
+  listReactionMembers: async (messageId: string, db: Queryable = dbPool): Promise<ChatReactionMember[]> => {
+    const result = await db.query<ChatReactionMember>(
+      `SELECT r.user_id, r.reaction, r.created_at,
+              CASE WHEN au.status = 'active' THEN pp.username ELSE NULL END AS username,
+              CASE WHEN au.status = 'active' THEN COALESCE(pp.display_name, au.display_name, INITCAP(${safeAccountLabelSql("au")})) ELSE NULL END AS display_name
+       FROM chat_message_reactions r
+       INNER JOIN app_users au ON au.id = r.user_id
+       LEFT JOIN player_profiles pp ON pp.user_id = r.user_id
+       WHERE r.message_id = $1
+       ORDER BY r.reaction ASC, r.created_at ASC`,
+      [messageId]
+    );
+    return result.rows;
+  },
+
+  searchMentionUsers: async (query: string, limit: number, db: Queryable = dbPool) => {
+    const result = await db.query<{ user_id: string; username: string; display_name: string | null }>(
+      `SELECT pp.user_id, pp.username, COALESCE(pp.display_name, au.display_name) AS display_name
+       FROM player_profiles pp
+       INNER JOIN app_users au ON au.id = pp.user_id
+       WHERE au.status = 'active'
+         AND COALESCE(au.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
+         AND pp.username IS NOT NULL
+         AND (pp.username ILIKE $1 || '%' OR pp.display_name ILIKE '%' || $1 || '%')
+       ORDER BY CASE WHEN pp.username ILIKE $1 || '%' THEN 0 ELSE 1 END, pp.username ASC
+       LIMIT $2`,
+      [query, limit]
+    );
+    return result.rows;
+  },
+
+  createPoll: async (input: { channelId: string; messageId: string; creatorUserId: string; question: string; options: string[]; allowMultiple: boolean; closesAt?: Date | null }, db: Queryable = dbPool) => {
+    const pollResult = await db.query<ChatPoll>(
+      `INSERT INTO chat_polls (channel_id, message_id, created_by_user_id, question, allow_multiple, closes_at)
+       VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+      [input.channelId, input.messageId, input.creatorUserId, input.question, input.allowMultiple, input.closesAt ?? null]
+    );
+    const poll = pollResult.rows[0];
+    if (!poll) throw new Error("Chat poll creation failed.");
+    for (const [index, label] of input.options.entries()) {
+      await db.query(`INSERT INTO chat_poll_options (poll_id, option_order, label) VALUES ($1, $2, $3)`, [poll.id, index, label]);
+    }
+    return poll;
+  },
+
+  listPollsForMessages: async (messageIds: string[], viewerUserId: string, db: Queryable = dbPool): Promise<ChatPoll[]> => {
+    if (!messageIds.length) return [];
+    const polls = await db.query<ChatPoll>(
+      `SELECT p.*, COALESCE(v.total_votes, 0)::int AS total_votes
+       FROM chat_polls p
+       LEFT JOIN LATERAL (SELECT COUNT(*)::int AS total_votes FROM chat_poll_votes pv WHERE pv.poll_id = p.id) v ON TRUE
+       WHERE p.message_id = ANY($1::uuid[])`,
+      [messageIds]
+    );
+    for (const poll of polls.rows) {
+      const options = await db.query<ChatPollOption>(
+        `SELECT o.*, COUNT(v.user_id)::int AS vote_count, BOOL_OR(v.user_id = $2) AS voted_by_me
+         FROM chat_poll_options o
+         LEFT JOIN chat_poll_votes v ON v.option_id = o.id
+         WHERE o.poll_id = $1
+         GROUP BY o.id ORDER BY o.option_order ASC`,
+        [poll.id, viewerUserId]
+      );
+      poll.options = options.rows;
+    }
+    return polls.rows;
+  },
+
+  votePoll: async (input: { pollId: string; optionIds: string[]; userId: string; allowMultiple: boolean }, db: Queryable = dbPool) => {
+    await db.query(`DELETE FROM chat_poll_votes WHERE poll_id = $1 AND user_id = $2`, [input.pollId, input.userId]);
+    for (const optionId of input.optionIds) {
+      await db.query(
+        `INSERT INTO chat_poll_votes (poll_id, option_id, user_id)
+         SELECT $1, o.id, $3 FROM chat_poll_options o WHERE o.id = $2 AND o.poll_id = $1
+         ON CONFLICT DO NOTHING`,
+        [input.pollId, optionId, input.userId]
+      );
+      if (!input.allowMultiple) break;
+    }
+  },
+
+  findPollByMessageId: async (messageId: string, db: Queryable = dbPool): Promise<ChatPoll | null> => {
+    const result = await db.query<ChatPoll>(`SELECT * FROM chat_polls WHERE message_id = $1 LIMIT 1`, [messageId]);
+    return result.rows[0] ?? null;
+  },
+
+  createScheduledAnnouncement: async (input: { channelId: string; creatorUserId: string; body: string; scheduledFor: Date; metadata?: JsonRecord }, db: Queryable = dbPool) => {
+    const result = await db.query<ScheduledChatAnnouncement>(
+      `INSERT INTO scheduled_chat_announcements (channel_id, created_by_user_id, body, scheduled_for, metadata)
+       VALUES ($1, $2, $3, $4, $5::jsonb) RETURNING *`,
+      [input.channelId, input.creatorUserId, input.body, input.scheduledFor, JSON.stringify(input.metadata ?? {})]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Scheduled chat announcement creation failed.");
+    return row;
+  },
+
+  listScheduledAnnouncements: async (channelId: string, db: Queryable = dbPool) => {
+    const result = await db.query<ScheduledChatAnnouncement>(
+      `SELECT * FROM scheduled_chat_announcements WHERE channel_id = $1 AND status IN ('scheduled', 'publishing') ORDER BY scheduled_for ASC`,
+      [channelId]
+    );
+    return result.rows;
+  },
+
+  cancelScheduledAnnouncement: async (id: string, channelId: string, db: Queryable = dbPool) => {
+    const result = await db.query<ScheduledChatAnnouncement>(
+      `UPDATE scheduled_chat_announcements SET status = 'cancelled', cancelled_at = NOW(), updated_at = NOW()
+       WHERE id = $1 AND channel_id = $2 AND status = 'scheduled' RETURNING *`,
+      [id, channelId]
+    );
+    return result.rows[0] ?? null;
+  },
+
+  claimDueScheduledAnnouncements: async (limit: number, db: Queryable = dbPool) => {
+    const result = await db.query<ScheduledChatAnnouncement>(
+      `WITH due AS (
+         SELECT id FROM scheduled_chat_announcements
+         WHERE status = 'scheduled' AND scheduled_for <= NOW()
+         ORDER BY scheduled_for ASC FOR UPDATE SKIP LOCKED LIMIT $1
+       )
+       UPDATE scheduled_chat_announcements a SET status = 'publishing', claimed_at = NOW(), updated_at = NOW()
+       FROM due WHERE a.id = due.id RETURNING a.*`,
+      [limit]
+    );
+    return result.rows;
+  },
+
+  completeScheduledAnnouncement: async (id: string, messageId: string, db: Queryable = dbPool) => {
+    await db.query(
+      `UPDATE scheduled_chat_announcements SET status = 'published', published_message_id = $2, published_at = NOW(), updated_at = NOW() WHERE id = $1`,
+      [id, messageId]
+    );
+  },
+
+  failScheduledAnnouncement: async (id: string, reason: string, db: Queryable = dbPool) => {
+    await db.query(
+      `UPDATE scheduled_chat_announcements SET status = 'failed', failure_reason = $2, updated_at = NOW() WHERE id = $1`,
+      [id, reason.slice(0, 500)]
+    );
   }
 };

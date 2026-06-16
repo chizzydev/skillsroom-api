@@ -2,6 +2,10 @@
 
 Last updated: 2026-06-09
 
+## Prevention Reference
+
+- See `docs/auth-trust-prevention-playbook.md` before starting any new product or auth-heavy rebuild. It captures the Skillsroom lesson as a prevention standard, not a recovery note.
+
 ## Admin Step-Up UX Hardening
 
 - Added production-capable `POST /auth/step-up` so authenticated operators can confirm their current password before sensitive actions.
@@ -2425,3 +2429,19 @@ Community + Virality is complete through C10. New growth/community work should b
 - `npm run lint`
 - `npm run build`
 - `npm run launch:check`
+
+## Completed In Messaging Batch 11: Notifications + Control
+
+- Added per-channel and DM notification levels: everything, mentions only, or nothing.
+- Added opt-in browser/mobile push subscriptions and VAPID-backed message delivery.
+- Added channel slow mode with server-enforced cooldowns and a visible client countdown.
+- Added temporary moderator lockdowns with reasons, expiry, realtime updates, and member-facing timers.
+- Added a signed-in blocked-user management surface with unblock support.
+- Hardened pinned-message jumps to center the exact message inside the chat viewport on mobile and desktop.
+
+## Messaging Batch 11 Verification
+
+- `npm run db:migrate`
+- `npm run typecheck`
+- `npm run build`
+- authenticated mobile browser QA for settings and pinned-message jumps

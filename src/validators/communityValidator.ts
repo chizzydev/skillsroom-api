@@ -78,6 +78,10 @@ export const chatMessageParamsSchema = chatChannelParamsSchema.extend({
   messageId: z.string().uuid()
 });
 
+export const scheduledChatAnnouncementParamsSchema = chatChannelParamsSchema.extend({
+  announcementId: z.string().uuid()
+});
+
 export const chatAttachmentParamsSchema = chatChannelParamsSchema.extend({
   attachmentId: z.string().uuid()
 });
@@ -113,7 +117,41 @@ export const moderateChatMessageSchema = z.object({
 });
 
 export const reactChatMessageSchema = z.object({
-  reaction: z.enum(["like", "gg", "fire", "clap", "trophy"])
+  reaction: z.enum(["like", "gg", "fire", "clap", "trophy", "heart", "laugh", "wow", "sad", "angry", "hundred", "game"])
+});
+
+export const forwardChatMessageSchema = z.object({
+  destination_channel: z.string().trim().min(2).max(80).regex(/^[A-Za-z0-9_-]+$/)
+});
+
+export const mentionUserQuerySchema = z.object({
+  q: z.string().trim().min(1).max(40)
+});
+
+export const createChatPollSchema = z.object({
+  question: z.string().trim().min(3).max(240),
+  options: z.array(z.string().trim().min(1).max(120)).min(2).max(10),
+  allow_multiple: z.coerce.boolean().default(false),
+  closes_at: z.string().datetime({ offset: true }).optional()
+}).superRefine((value, ctx) => {
+  if (new Set(value.options.map((option) => option.toLowerCase())).size !== value.options.length) {
+    ctx.addIssue({ code: "custom", path: ["options"], message: "Poll options must be unique." });
+  }
+  if (value.closes_at && Date.parse(value.closes_at) <= Date.now() + 60_000) {
+    ctx.addIssue({ code: "custom", path: ["closes_at"], message: "Poll closing time must be at least one minute ahead." });
+  }
+});
+
+export const voteChatPollSchema = z.object({
+  option_ids: z.array(z.string().uuid()).min(1).max(10)
+});
+
+export const scheduleChatAnnouncementSchema = z.object({
+  body: z.string().trim().min(1).max(1000),
+  scheduled_for: z.string().datetime({ offset: true })
+}).refine((value) => Date.parse(value.scheduled_for) > Date.now() + 60_000, {
+  message: "Scheduled time must be at least one minute ahead.",
+  path: ["scheduled_for"]
 });
 
 export const pinChatMessageSchema = z.object({
@@ -130,6 +168,32 @@ export const muteChatMemberSchema = z.object({
   user_id: z.string().trim().min(2).max(160),
   duration_minutes: z.coerce.number().int().min(5).max(10080).default(60),
   reason: z.string().trim().min(3).max(500)
+});
+
+export const updateChatNotificationControlsSchema = z.object({
+  notification_level: z.enum(["all", "mentions", "none"]),
+  dm_notification_level: z.enum(["all", "mentions", "none"]).optional(),
+  push_enabled: z.coerce.boolean().default(false)
+});
+
+export const updateChatChannelControlsSchema = z.object({
+  slow_mode_seconds: z.coerce.number().int().min(0).max(21600).default(0),
+  lockdown_minutes: z.coerce.number().int().min(5).max(10080).optional(),
+  lockdown_reason: z.string().trim().min(3).max(500).optional(),
+  unlock: z.coerce.boolean().optional()
+}).refine((value) => value.unlock || !value.lockdown_minutes || Boolean(value.lockdown_reason), {
+  message: "A lockdown reason is required.",
+  path: ["lockdown_reason"]
+});
+
+export const chatPushSubscriptionSchema = z.object({
+  endpoint: z.string().url().max(2048),
+  keys: z.record(z.string(), z.string()).default({}),
+  enabled: z.coerce.boolean().default(true)
+});
+
+export const blockedChatUserParamsSchema = z.object({
+  blockedUserId: z.string().trim().min(2).max(160)
 });
 
 export const chatTypingSchema = z.object({

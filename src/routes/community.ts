@@ -51,11 +51,21 @@ import {
   sendChatMessageSchema,
   systemChatMessageSchema,
   chatUserTargetSchema,
+  createChatPollSchema,
+  forwardChatMessageSchema,
+  mentionUserQuerySchema,
+  scheduleChatAnnouncementSchema,
+  scheduledChatAnnouncementParamsSchema,
+  voteChatPollSchema,
   tournamentWinnerParamsSchema,
   updateAnnouncementSchema,
   updateLivestreamSchema,
   upsertClanSchema,
-  updateNotificationPreferencesSchema
+  updateNotificationPreferencesSchema,
+  updateChatNotificationControlsSchema,
+  updateChatChannelControlsSchema,
+  chatPushSubscriptionSchema,
+  blockedChatUserParamsSchema
 } from "../validators/communityValidator.js";
 
 export const communityRouter = Router();
@@ -67,6 +77,27 @@ communityRouter.get(
   asyncHandler(communityController.realtimeStream)
 );
 communityRouter.get("/channels", requireAuth, asyncHandler(communityController.chatChannels));
+communityRouter.get("/push-subscriptions", requireAuth, asyncHandler(communityController.chatPushSubscriptions));
+communityRouter.post(
+  "/push-subscriptions",
+  requireAuth,
+  validateRequest({ body: chatPushSubscriptionSchema }),
+  asyncHandler(communityController.registerChatPushSubscription)
+);
+communityRouter.get("/users/blocked", requireAuth, asyncHandler(communityController.blockedChatUsers));
+communityRouter.delete(
+  "/users/blocked/:blockedUserId",
+  requireAuth,
+  validateRequest({ params: blockedChatUserParamsSchema }),
+  asyncHandler(communityController.unblockChatUser)
+);
+communityRouter.get("/bookmarks", requireAuth, asyncHandler(communityController.chatBookmarks));
+communityRouter.get(
+  "/users/mentions",
+  requireAuth,
+  validateRequest({ query: mentionUserQuerySchema }),
+  asyncHandler(communityController.chatMentionUsers)
+);
 communityRouter.post(
   "/channels",
   requireAuth,
@@ -181,6 +212,31 @@ communityRouter.get(
   asyncHandler(communityController.chatMessageContext)
 );
 communityRouter.get(
+  "/channels/:channelIdOrSlug/messages/:messageId/thread",
+  requireAuth,
+  validateRequest({ params: chatMessageParamsSchema }),
+  asyncHandler(communityController.chatThread)
+);
+communityRouter.get(
+  "/channels/:channelIdOrSlug/messages/:messageId/reactions",
+  requireAuth,
+  validateRequest({ params: chatMessageParamsSchema }),
+  asyncHandler(communityController.chatReactionDetails)
+);
+communityRouter.post(
+  "/channels/:channelIdOrSlug/messages/:messageId/forward",
+  requireAuth,
+  chatMessageMutationLimiter,
+  validateRequest({ params: chatMessageParamsSchema, body: forwardChatMessageSchema }),
+  asyncHandler(communityController.forwardChatMessage)
+);
+communityRouter.post(
+  "/channels/:channelIdOrSlug/messages/:messageId/bookmark",
+  requireAuth,
+  validateRequest({ params: chatMessageParamsSchema }),
+  asyncHandler(communityController.toggleChatBookmark)
+);
+communityRouter.get(
   "/channels/:channelIdOrSlug/messages",
   requireAuth,
   validateRequest({ params: chatChannelParamsSchema, query: chatMessageQuerySchema }),
@@ -191,6 +247,25 @@ communityRouter.get(
   requireAuth,
   validateRequest({ params: chatChannelParamsSchema }),
   asyncHandler(communityController.chatPresence)
+);
+communityRouter.get(
+  "/channels/:channelIdOrSlug/controls",
+  requireAuth,
+  validateRequest({ params: chatChannelParamsSchema }),
+  asyncHandler(communityController.chatChannelControls)
+);
+communityRouter.patch(
+  "/channels/:channelIdOrSlug/controls/notifications",
+  requireAuth,
+  validateRequest({ params: chatChannelParamsSchema, body: updateChatNotificationControlsSchema }),
+  asyncHandler(communityController.updateChatNotificationControls)
+);
+communityRouter.patch(
+  "/channels/:channelIdOrSlug/controls/moderation",
+  requireAuth,
+  requireRole("moderator"),
+  validateRequest({ params: chatChannelParamsSchema, body: updateChatChannelControlsSchema }),
+  asyncHandler(communityController.updateChatChannelControls)
 );
 communityRouter.post(
   "/channels/:channelIdOrSlug/heartbeat",
@@ -216,6 +291,38 @@ communityRouter.post(
   chatMessageMutationLimiter,
   validateRequest({ params: chatChannelParamsSchema, body: sendChatMessageSchema }),
   asyncHandler(communityController.sendChatMessage)
+);
+communityRouter.post(
+  "/channels/:channelIdOrSlug/polls",
+  requireAuth,
+  chatMessageMutationLimiter,
+  validateRequest({ params: chatChannelParamsSchema, body: createChatPollSchema }),
+  asyncHandler(communityController.createChatPoll)
+);
+communityRouter.post(
+  "/channels/:channelIdOrSlug/messages/:messageId/poll-votes",
+  requireAuth,
+  chatMessageMutationLimiter,
+  validateRequest({ params: chatMessageParamsSchema, body: voteChatPollSchema }),
+  asyncHandler(communityController.voteChatPoll)
+);
+communityRouter.get(
+  "/channels/:channelIdOrSlug/scheduled-announcements",
+  requireAuth,
+  validateRequest({ params: chatChannelParamsSchema }),
+  asyncHandler(communityController.scheduledChatAnnouncements)
+);
+communityRouter.post(
+  "/channels/:channelIdOrSlug/scheduled-announcements",
+  requireAuth,
+  validateRequest({ params: chatChannelParamsSchema, body: scheduleChatAnnouncementSchema }),
+  asyncHandler(communityController.scheduleChatAnnouncement)
+);
+communityRouter.post(
+  "/channels/:channelIdOrSlug/scheduled-announcements/:announcementId/cancel",
+  requireAuth,
+  validateRequest({ params: scheduledChatAnnouncementParamsSchema }),
+  asyncHandler(communityController.cancelScheduledChatAnnouncement)
 );
 communityRouter.patch(
   "/channels/:channelIdOrSlug/messages/:messageId",
