@@ -1749,15 +1749,42 @@ export const communityMessagingService = {
       const existing = await communityMessagingQueries.findDmRequestById(requestId, client);
       if (!existing) throw new AppError("DM request was not found.", 404, "CHAT_DM_REQUEST_NOT_FOUND");
       if (existing.recipient_user_id !== actor.id) throw new AppError("Only the recipient can respond to this DM request.", 403, "CHAT_DM_REQUEST_FORBIDDEN");
-      if (existing.status !== "pending") throw new AppError("This DM request has already been handled.", 409, "CHAT_DM_REQUEST_NOT_PENDING");
+      const pair = [existing.requester_user_id, existing.recipient_user_id].sort();
+      const dmSlug = `dm_${createHash("sha256").update(pair.join(":")).digest("hex").slice(0, 32)}`;
+      if (existing.status !== "pending") {
+        if (existing.status === response) {
+          const channel = response === "accepted"
+            ? await communityMessagingQueries.createChannel(
+              {
+                slug: dmSlug,
+                channelType: "dm",
+                visibility: "private",
+                title: "Private DM",
+                description: "One-to-one private channel.",
+                createdByUserId: existing.requester_user_id,
+                metadata: {
+                  retention_policy: "private_dm_messages_visible_to_members_admin_audit_on_report",
+                  member_user_ids: pair
+                }
+              },
+              client
+            )
+            : null;
+          if (channel) {
+            await communityMessagingQueries.upsertMembership({ channelId: channel.id, userId: existing.requester_user_id, metadata: { source: "dm_accept_retry" } }, client);
+            await communityMessagingQueries.upsertMembership({ channelId: channel.id, userId: existing.recipient_user_id, metadata: { source: "dm_accept_retry" } }, client);
+          }
+          await client.query("COMMIT");
+          return { request: dmRequestView(existing), channel };
+        }
+        throw new AppError("This DM request has already been handled.", 409, "CHAT_DM_REQUEST_NOT_PENDING");
+      }
       if (await communityMessagingQueries.isBlockedBetween(existing.requester_user_id, existing.recipient_user_id, client)) {
         throw new AppError("DMs are not available between these users.", 403, "CHAT_DM_BLOCKED");
       }
 
       let channel: ChatChannel | null = null;
       if (response === "accepted") {
-        const pair = [existing.requester_user_id, existing.recipient_user_id].sort();
-        const dmSlug = `dm_${createHash("sha256").update(pair.join(":")).digest("hex").slice(0, 32)}`;
         channel = await communityMessagingQueries.createChannel(
           {
             slug: dmSlug,
