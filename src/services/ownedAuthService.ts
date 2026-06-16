@@ -129,6 +129,11 @@ function usernameFromEmail(email: string) {
   return normalized.length >= 3 ? normalized.slice(0, 18) : `player_${randomBytes(2).toString("hex")}`;
 }
 
+function usernameFromGoogleAccount(input: { displayName?: string; email: string }) {
+  const normalizedDisplayName = normalizeUsername(input.displayName?.replace(/\s+/g, "_") ?? "");
+  return normalizedDisplayName.length >= 3 ? normalizedDisplayName.slice(0, 18) : usernameFromEmail(input.email);
+}
+
 async function createStarterProfile(
   input: { userId: string; username: string; displayName?: string; avatarUrl?: string; source: string },
   client: Queryable
@@ -452,7 +457,7 @@ export const ownedAuthService = {
       }
 
       if (!user) {
-        const username = await nextAvailableUsername(usernameFromEmail(googleAccount.email), client);
+        const username = await nextAvailableUsername(usernameFromGoogleAccount(googleAccount), client);
         user = await appUserQueries.upsert(
           {
             id: randomUUID(),
@@ -486,7 +491,7 @@ export const ownedAuthService = {
       } else {
         const profile = await profileQueries.findProfileByUserId(user.id, client);
         if (!profile) {
-          const username = await nextAvailableUsername(usernameFromEmail(googleAccount.email), client);
+          const username = await nextAvailableUsername(usernameFromGoogleAccount(googleAccount), client);
           await createStarterProfile(
             {
               userId: user.id,

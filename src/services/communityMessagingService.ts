@@ -5,12 +5,14 @@ import { appUserQueries } from "../db/queries/appUserQueries.js";
 import { communityMessagingQueries, type ChatAttachment, type ChatChannel, type ChatDmRequest, type ChatMessage, type ChatPinnedMessage, type ChatPoll, type ChatPresence, type ChatUserBlock } from "../db/queries/communityMessagingQueries.js";
 import { gameQueries } from "../db/queries/gameQueries.js";
 import { matchRoomQueries } from "../db/queries/matchRoomQueries.js";
+import { profileQueries } from "../db/queries/profileQueries.js";
 import { riskQueries } from "../db/queries/riskQueries.js";
 import { tournamentQueries } from "../db/queries/tournamentQueries.js";
 import type { Queryable } from "../db/dbTypes.js";
 import type { AuthenticatedUser } from "../types/auth.js";
 import type { JsonRecord } from "../types/domain.js";
 import { AppError } from "../utils/AppError.js";
+import { normalizeUsername } from "../utils/identity.js";
 import { logger } from "../utils/logger.js";
 import { chatPushNotificationService } from "./chatPushNotificationService.js";
 import { realtimeEventService } from "./realtimeEventService.js";
@@ -317,12 +319,56 @@ function isUuid(value: string) {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 }
 
-async function ensureActor(actor: AuthenticatedUser, db: Parameters<typeof appUserQueries.upsert>[1]) {
+function defaultUsernameSeed(actor: AuthenticatedUser) {
+  const emailLocal = actor.email?.split("@")[0] ?? "";
+  const normalized = normalizeUsername(emailLocal);
+  if (normalized.length >= 3) return normalized.slice(0, 24);
+  const idSeed = normalizeUsername(actor.id).slice(0, 10);
+  return `player${idSeed}`.slice(0, 24);
+}
+
+async function ensureActorProfile(actor: AuthenticatedUser, displayName: string | null, db: Queryable) {
+  const existing = await profileQueries.findProfileByUserId(actor.id, db);
+  if (existing) return existing;
+
+  const base = defaultUsernameSeed(actor);
+  let username = base;
+  let normalized = normalizeUsername(username);
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const owner = await profileQueries.findProfileByUsernameNormalized(normalized, db);
+    if (!owner || owner.user_id === actor.id) break;
+    const suffix = normalizeUsername(createHash("sha1").update(`${actor.id}:${attempt}`).digest("hex")).slice(0, 4);
+    username = `${base.slice(0, Math.max(3, 24 - suffix.length - 1))}_${suffix}`;
+    normalized = normalizeUsername(username);
+  }
+  const owner = await profileQueries.findProfileByUsernameNormalized(normalized, db);
+  if (owner && owner.user_id !== actor.id) {
+    const suffix = normalizeUsername(createHash("sha1").update(actor.id).digest("hex")).slice(0, 10);
+    username = `player_${suffix}`;
+    normalized = normalizeUsername(username);
+  }
+
+  return profileQueries.upsertProfile(
+    {
+      userId: actor.id,
+      username,
+      usernameNormalized: normalized,
+      displayName: displayName ?? username,
+      region: "NG",
+      timezone: "Africa/Lagos",
+      visibility: "room_participants",
+      metadata: { source: "messaging_identity_backfill" }
+    },
+    db
+  );
+}
+
+async function ensureActor(actor: AuthenticatedUser, db: Queryable) {
   if (actor.status !== "active") {
     throw new AppError("Your account is not active for community messaging.", 403, "CHAT_ACCOUNT_NOT_ACTIVE");
   }
 
-  return appUserQueries.upsert(
+  const appUser = await appUserQueries.upsert(
     {
       id: actor.id,
       email: actor.email,
@@ -331,6 +377,8 @@ async function ensureActor(actor: AuthenticatedUser, db: Parameters<typeof appUs
     },
     db
   );
+  await ensureActorProfile(actor, appUser.display_name, db);
+  return appUser;
 }
 
 async function requireChannelAccess(channelIdOrSlug: string, actor: AuthenticatedUser, db: Queryable) {
