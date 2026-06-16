@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { dbPool } from "../config/db.js";
 import { env } from "../config/env.js";
 import { appUserQueries } from "../db/queries/appUserQueries.js";
+import { communityQueries } from "../db/queries/communityQueries.js";
 import { communityMessagingQueries, type ChatAttachment, type ChatChannel, type ChatDmRequest, type ChatMessage, type ChatPinnedMessage, type ChatPoll, type ChatPresence, type ChatUserBlock } from "../db/queries/communityMessagingQueries.js";
 import { gameQueries } from "../db/queries/gameQueries.js";
 import { matchRoomQueries } from "../db/queries/matchRoomQueries.js";
@@ -1683,6 +1684,21 @@ export const communityMessagingService = {
         },
         client
       );
+      const requesterProfile = await profileQueries.findProfileByUserId(actor.id, client);
+      const requesterName = requesterProfile?.display_name || requesterProfile?.username || "A Skillsroom player";
+      const notification = await communityQueries.createNotification(
+        {
+          userId: recipientUserId,
+          actorUserId: actor.id,
+          title: "DM request",
+          body: input.introMessage || `${requesterName} wants to start a private chat with you.`,
+          actionUrl: "/notifications",
+          notificationType: "chat_dm_request",
+          metadata: { dm_request_id: request.id, requester_user_id: actor.id }
+        },
+        client
+      );
+      await realtimeEventService.emitNotificationCreated(notification, actor.id, undefined, client);
       await realtimeEventService.emitForUsers(
         {
           userIds: [recipientUserId, actor.id],
@@ -1765,6 +1781,23 @@ export const communityMessagingService = {
         { requestId, status: response, channelId: channel?.id ?? null },
         client
       );
+      const responderProfile = await profileQueries.findProfileByUserId(actor.id, client);
+      const responderName = responderProfile?.display_name || responderProfile?.username || "A Skillsroom player";
+      const notification = await communityQueries.createNotification(
+        {
+          userId: existing.requester_user_id,
+          actorUserId: actor.id,
+          title: response === "accepted" ? "DM request accepted" : "DM request declined",
+          body: response === "accepted"
+            ? `${responderName} accepted your DM request.`
+            : `${responderName} declined your DM request.`,
+          actionUrl: response === "accepted" && channel?.slug ? `/chat?channel=${encodeURIComponent(channel.slug)}` : "/notifications",
+          notificationType: `chat_dm_request_${response}`,
+          metadata: { dm_request_id: request.id, channel_id: channel?.id ?? null, channel_slug: channel?.slug ?? null }
+        },
+        client
+      );
+      await realtimeEventService.emitNotificationCreated(notification, actor.id, undefined, client);
       await realtimeEventService.emitForUsers(
         {
           userIds: [existing.requester_user_id, existing.recipient_user_id],
