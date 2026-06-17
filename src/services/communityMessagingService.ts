@@ -201,6 +201,20 @@ function dmRequestView(row: ChatDmRequest): DmRequestView {
   };
 }
 
+function dmParticipantLabel(row: ChatDmRequest, userId: string) {
+  if (row.requester_user_id === userId) return row.requester_display_name || row.requester_username || "A Skillsroom player";
+  if (row.recipient_user_id === userId) return row.recipient_display_name || row.recipient_username || "A Skillsroom player";
+  return "A Skillsroom player";
+}
+
+async function recordChatSecurityEvent(input: Parameters<typeof securityEventService.record>[0]) {
+  try {
+    await securityEventService.record(input);
+  } catch (error) {
+    logger.warn({ err: error, event: input.event }, "Chat security audit side effect failed after core action committed.");
+  }
+}
+
 function userBlockView(row: ChatUserBlock): UserBlockView {
   const { metadata: _metadata, ...rest } = row;
   return {
@@ -441,10 +455,14 @@ async function requireChannelAccess(channelIdOrSlug: string, actor: Authenticate
   }
 
   if (membership?.status === "muted" && membership.muted_until && new Date(membership.muted_until).getTime() > Date.now()) {
-    return { channel, membership, muted: true };
+    const enrichedChannel = (await communityMessagingQueries.listChannelsForUser(actor.id, db))
+      .find((item) => item.id === channel.id) ?? channel;
+    return { channel: enrichedChannel, membership, muted: true };
   }
 
-  return { channel, membership, muted: false };
+  const enrichedChannel = (await communityMessagingQueries.listChannelsForUser(actor.id, db))
+    .find((item) => item.id === channel.id) ?? channel;
+  return { channel: enrichedChannel, membership, muted: false };
 }
 
 async function ensureTargetChannel(
@@ -965,12 +983,21 @@ export const communityMessagingService = {
     } finally { client.release(); }
   },
 
-  completeAttachment: async (actor: AuthenticatedUser, channelIdOrSlug: string, attachmentId: string, input: { storageKey: string; mimeType: ChatAttachment["mime_type"]; byteSize: number; width?: number | null; height?: number | null; sha256: string }) => {
+  completeAttachment: async (actor: AuthenticatedUser, channelIdOrSlug: string, attachmentId: string, input: { attachmentType: ChatAttachment["attachment_type"]; storageKey: string; mimeType: ChatAttachment["mime_type"]; byteSize: number; width?: number | null; height?: number | null; sha256: string }) => {
     const client = await dbPool.connect();
     try {
       await ensureActor(actor, client);
       const { channel } = await requireChannelAccess(channelIdOrSlug, actor, client);
-      if (!input.storageKey.startsWith(`chat-image-v1_${attachmentId}.`)) throw new AppError("Attachment storage identity is invalid.", 400, "CHAT_ATTACHMENT_STORAGE_INVALID");
+      if (!new RegExp(`^chat-(?:image|media)-v1_${attachmentId}\\.`).test(input.storageKey)) {
+        throw new AppError("Attachment storage identity is invalid.", 400, "CHAT_ATTACHMENT_STORAGE_INVALID");
+      }
+      const imageMime = input.mimeType === "image/jpeg" || input.mimeType === "image/png" || input.mimeType === "image/webp";
+      if (input.attachmentType === "image" && !imageMime) {
+        throw new AppError("Image attachments must be JPG, PNG, or WEBP.", 400, "CHAT_ATTACHMENT_TYPE_MISMATCH");
+      }
+      if (input.attachmentType === "document" && imageMime) {
+        throw new AppError("Document attachments must use an approved document type.", 400, "CHAT_ATTACHMENT_TYPE_MISMATCH");
+      }
       const attachment = await communityMessagingQueries.completeAttachment({ id: attachmentId, channelId: channel.id, uploaderUserId: actor.id, ...input }, client);
       if (!attachment) throw new AppError("Attachment upload expired or could not be completed.", 409, "CHAT_ATTACHMENT_COMPLETE_FAILED");
       return { channel, attachment: attachmentView(attachment) };
@@ -994,7 +1021,7 @@ export const communityMessagingService = {
       const { channel } = await requireChannelAccess(channelIdOrSlug, actor, client);
       const attachment = await communityMessagingQueries.findAttachmentById(attachmentId, client);
       if (!attachment || attachment.channel_id !== channel.id || attachment.status !== "attached" || !attachment.storage_key) {
-        throw new AppError("Image is unavailable.", 404, "CHAT_ATTACHMENT_NOT_FOUND");
+        throw new AppError("Attachment is unavailable.", 404, "CHAT_ATTACHMENT_NOT_FOUND");
       }
       return { channel, attachment: attachmentView(attachment), storage_key: attachment.storage_key };
     } finally { client.release(); }
@@ -1020,7 +1047,7 @@ export const communityMessagingService = {
       await ensureActor(actor, client);
       const { channel } = await requireChannelAccess(channelIdOrSlug, actor, client);
       const attachment = await communityMessagingQueries.findAttachmentById(attachmentId, client);
-      if (!attachment || attachment.channel_id !== channel.id || attachment.status !== "attached") throw new AppError("Image is unavailable.", 404, "CHAT_ATTACHMENT_NOT_FOUND");
+      if (!attachment || attachment.channel_id !== channel.id || attachment.status !== "attached") throw new AppError("Attachment is unavailable.", 404, "CHAT_ATTACHMENT_NOT_FOUND");
       const event = await communityMessagingQueries.createModerationEvent({ channelId: channel.id, messageId: attachment.message_id, targetUserId: attachment.uploader_user_id, actorUserId: actor.id, eventType: "attachment_reported", reason, metadata: { attachment_id: attachment.id } }, client);
       await client.query("COMMIT");
       return { event };
@@ -1034,11 +1061,11 @@ export const communityMessagingService = {
       await ensureActor(actor, client);
       const { channel } = await requireChannelAccess(channelIdOrSlug, actor, client);
       const existing = await communityMessagingQueries.findAttachmentById(attachmentId, client);
-      if (!existing || existing.channel_id !== channel.id) throw new AppError("Image is unavailable.", 404, "CHAT_ATTACHMENT_NOT_FOUND");
+      if (!existing || existing.channel_id !== channel.id) throw new AppError("Attachment is unavailable.", 404, "CHAT_ATTACHMENT_NOT_FOUND");
       if (status === "hidden" && !isOperator(actor)) throw new AppError("Moderator access is required.", 403, "CHAT_MODERATOR_REQUIRED");
-      if (status === "deleted" && existing.uploader_user_id !== actor.id && !isOperator(actor)) throw new AppError("You can only delete your own image.", 403, "CHAT_ATTACHMENT_DELETE_FORBIDDEN");
+      if (status === "deleted" && existing.uploader_user_id !== actor.id && !isOperator(actor)) throw new AppError("You can only delete your own attachment.", 403, "CHAT_ATTACHMENT_DELETE_FORBIDDEN");
       const attachment = await communityMessagingQueries.moderateAttachment({ id: attachmentId, status, actorUserId: actor.id }, client);
-      if (!attachment) throw new AppError("Image could not be updated.", 409, "CHAT_ATTACHMENT_UPDATE_FAILED");
+      if (!attachment) throw new AppError("Attachment could not be updated.", 409, "CHAT_ATTACHMENT_UPDATE_FAILED");
       await communityMessagingQueries.createModerationEvent({ channelId: channel.id, messageId: attachment.message_id, targetUserId: attachment.uploader_user_id, actorUserId: actor.id, eventType: status === "hidden" ? "attachment_hidden" : "attachment_deleted", reason: reason ?? null, metadata: { attachment_id: attachment.id } }, client);
       const recipientIds = await communityMessagingQueries.listChannelMemberUserIds(channel.id, client);
       await realtimeEventService.emitForUsers({ userIds: recipientIds, actorUserId: actor.id, eventType: "chat.attachment.updated", entityType: "chat_attachment", entityId: attachment.id, payload: { channel_id: channel.id, channel_slug: channel.slug, attachment: attachmentView(attachment), message_id: attachment.message_id } }, client);
@@ -1170,7 +1197,7 @@ export const communityMessagingService = {
   ) => {
     const body = sanitizeMessageBody(input.body);
     const attachmentIds = [...new Set(input.attachmentIds ?? [])];
-    if (!body && !attachmentIds.length) throw new AppError("Message text or an image is required.", 400, "CHAT_MESSAGE_EMPTY");
+      if (!body && !attachmentIds.length) throw new AppError("Message text or an attachment is required.", 400, "CHAT_MESSAGE_EMPTY");
     if (body.length > MESSAGE_MAX_LENGTH) {
       throw new AppError(`Message must be ${MESSAGE_MAX_LENGTH} characters or fewer.`, 400, "CHAT_MESSAGE_TOO_LONG");
     }
@@ -1684,34 +1711,36 @@ export const communityMessagingService = {
         },
         client
       );
-      const requesterProfile = await profileQueries.findProfileByUserId(actor.id, client);
-      const requesterName = requesterProfile?.display_name || requesterProfile?.username || "A Skillsroom player";
-      const notification = await communityQueries.createNotification(
-        {
-          userId: recipientUserId,
-          actorUserId: actor.id,
-          title: "DM request",
-          body: input.introMessage || `${requesterName} wants to start a private chat with you.`,
-          actionUrl: "/notifications",
-          notificationType: "chat_dm_request",
-          metadata: { dm_request_id: request.id, requester_user_id: actor.id }
-        },
-        client
-      );
-      await realtimeEventService.emitNotificationCreated(notification, actor.id, undefined, client);
-      await realtimeEventService.emitForUsers(
-        {
-          userIds: [recipientUserId, actor.id],
-          actorUserId: actor.id,
-          eventType: "chat.dm.request.created",
-          entityType: "chat_dm_request",
-          entityId: request.id,
-          payload: { request_id: request.id, requester_user_id: actor.id, recipient_user_id: recipientUserId }
-        },
-        client
-      );
       await client.query("COMMIT");
-      await securityEventService.record({
+      void (async () => {
+        const requesterProfile = await profileQueries.findProfileByUserId(actor.id);
+        const requesterName = requesterProfile?.display_name || requesterProfile?.username || "A Skillsroom player";
+        const notification = await communityQueries.createNotification(
+          {
+            userId: recipientUserId,
+            actorUserId: actor.id,
+            title: "DM request",
+            body: input.introMessage || `${requesterName} wants to start a private chat with you.`,
+            actionUrl: "/notifications",
+            notificationType: "chat_dm_request",
+            metadata: { dm_request_id: request.id, requester_user_id: actor.id }
+          }
+        );
+        await realtimeEventService.emitNotificationCreated(notification, actor.id);
+        await realtimeEventService.emitForUsers(
+          {
+            userIds: [recipientUserId, actor.id],
+            actorUserId: actor.id,
+            eventType: "chat.dm.request.created",
+            entityType: "chat_dm_request",
+            entityId: request.id,
+            payload: { request_id: request.id, requester_user_id: actor.id, recipient_user_id: recipientUserId }
+          }
+        );
+      })().catch((error) => {
+        logger.warn({ err: error, dmRequestId: request.id }, "DM request notification side effect failed after request creation committed.");
+      });
+      void recordChatSecurityEvent({
         event: "chat.dm.request.created",
         actor,
         targetUserId: recipientUserId,
@@ -1770,12 +1799,17 @@ export const communityMessagingService = {
               client
             )
             : null;
+          let request = existing;
           if (channel) {
             await communityMessagingQueries.upsertMembership({ channelId: channel.id, userId: existing.requester_user_id, metadata: { source: "dm_accept_retry" } }, client);
             await communityMessagingQueries.upsertMembership({ channelId: channel.id, userId: existing.recipient_user_id, metadata: { source: "dm_accept_retry" } }, client);
+            request = await communityMessagingQueries.updateDmRequestStatus(
+              { requestId, status: "accepted", channelId: channel.id },
+              client
+            );
           }
           await client.query("COMMIT");
-          return { request: dmRequestView(existing), channel };
+          return { request: dmRequestView(request), channel };
         }
         throw new AppError("This DM request has already been handled.", 409, "CHAT_DM_REQUEST_NOT_PENDING");
       }
@@ -1808,36 +1842,38 @@ export const communityMessagingService = {
         { requestId, status: response, channelId: channel?.id ?? null },
         client
       );
-      const responderProfile = await profileQueries.findProfileByUserId(actor.id, client);
-      const responderName = responderProfile?.display_name || responderProfile?.username || "A Skillsroom player";
-      const notification = await communityQueries.createNotification(
-        {
-          userId: existing.requester_user_id,
-          actorUserId: actor.id,
-          title: response === "accepted" ? "DM request accepted" : "DM request declined",
-          body: response === "accepted"
-            ? `${responderName} accepted your DM request.`
-            : `${responderName} declined your DM request.`,
-          actionUrl: response === "accepted" && channel?.slug ? `/chat?channel=${encodeURIComponent(channel.slug)}` : "/notifications",
-          notificationType: `chat_dm_request_${response}`,
-          metadata: { dm_request_id: request.id, channel_id: channel?.id ?? null, channel_slug: channel?.slug ?? null }
-        },
-        client
-      );
-      await realtimeEventService.emitNotificationCreated(notification, actor.id, undefined, client);
-      await realtimeEventService.emitForUsers(
-        {
-          userIds: [existing.requester_user_id, existing.recipient_user_id],
-          actorUserId: actor.id,
-          eventType: `chat.dm.request.${response}`,
-          entityType: "chat_dm_request",
-          entityId: request.id,
-          payload: { request_id: request.id, channel_id: channel?.id ?? null, channel_slug: channel?.slug ?? null }
-        },
-        client
-      );
+      const responseChannel = channel;
       await client.query("COMMIT");
-      await securityEventService.record({
+      void (async () => {
+        const responderName = dmParticipantLabel(existing, actor.id);
+        const notification = await communityQueries.createNotification(
+          {
+            userId: existing.requester_user_id,
+            actorUserId: actor.id,
+            title: response === "accepted" ? "DM request accepted" : "DM request declined",
+            body: response === "accepted"
+              ? `${responderName} accepted your DM request.`
+              : `${responderName} declined your DM request.`,
+            actionUrl: response === "accepted" && responseChannel?.slug ? `/chat?channel=${encodeURIComponent(responseChannel.slug)}` : "/notifications",
+            notificationType: `chat_dm_request_${response}`,
+            metadata: { dm_request_id: request.id, channel_id: responseChannel?.id ?? null, channel_slug: responseChannel?.slug ?? null }
+          }
+        );
+        await realtimeEventService.emitNotificationCreated(notification, actor.id);
+        await realtimeEventService.emitForUsers(
+          {
+            userIds: [existing.requester_user_id, existing.recipient_user_id],
+            actorUserId: actor.id,
+            eventType: `chat.dm.request.${response}`,
+            entityType: "chat_dm_request",
+            entityId: request.id,
+            payload: { request_id: request.id, channel_id: responseChannel?.id ?? null, channel_slug: responseChannel?.slug ?? null }
+          }
+        );
+      })().catch((error) => {
+        logger.warn({ err: error, dmRequestId: request.id, response }, "DM request response notification side effect failed after response committed.");
+      });
+      void recordChatSecurityEvent({
         event: `chat.dm.request.${response}`,
         actor,
         targetUserId: existing.requester_user_id,

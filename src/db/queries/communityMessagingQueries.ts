@@ -27,10 +27,19 @@ export type ChatAttachment = {
   channel_id: string;
   message_id: string | null;
   uploader_user_id: string | null;
-  attachment_type: "image";
+  attachment_type: "image" | "document";
   status: ChatAttachmentStatus;
   storage_key: string | null;
-  mime_type: "image/jpeg" | "image/png" | "image/webp" | null;
+  mime_type:
+    | "image/jpeg"
+    | "image/png"
+    | "image/webp"
+    | "application/pdf"
+    | "application/msword"
+    | "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    | "application/vnd.oasis.opendocument.text"
+    | "text/plain"
+    | null;
   byte_size: number | null;
   width: number | null;
   height: number | null;
@@ -84,6 +93,10 @@ export type ChatChannel = {
   membership_notification_level?: ChatNotificationLevel | null;
   membership_dm_notification_level?: ChatNotificationLevel | null;
   membership_push_enabled?: boolean | null;
+  dm_peer_user_id?: string | null;
+  dm_peer_username?: string | null;
+  dm_peer_display_name?: string | null;
+  dm_peer_label?: string | null;
 };
 
 export type ChatMembership = {
@@ -428,6 +441,10 @@ export const communityMessagingQueries = {
          last_msg.body AS last_message_body,
          last_msg.sender_user_id AS last_message_sender_user_id,
          COALESCE(last_sender_profile.display_name, last_sender_profile.username, last_sender.display_name, INITCAP(${safeAccountLabelSql("last_sender")}), CASE WHEN last_msg.id IS NULL THEN NULL ELSE 'Skillsroom player' END) AS last_message_sender_label,
+         dm_peer_membership.user_id AS dm_peer_user_id,
+         dm_peer_profile.username AS dm_peer_username,
+         COALESCE(dm_peer_profile.display_name, dm_peer_user.display_name, INITCAP(${safeAccountLabelSql("dm_peer_user")})) AS dm_peer_display_name,
+         COALESCE(dm_peer_profile.display_name, dm_peer_profile.username, dm_peer_user.display_name, INITCAP(${safeAccountLabelSql("dm_peer_user")})) AS dm_peer_label,
          COALESCE(unread.count, 0)::int AS unread_count,
          COALESCE(online.count, 0)::int AS online_count
        FROM chat_channels c
@@ -443,6 +460,17 @@ export const communityMessagingQueries = {
          ON last_sender_profile.user_id = last_msg.sender_user_id
         AND last_sender.status = 'active'
         AND COALESCE(last_sender.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
+       LEFT JOIN chat_memberships dm_peer_membership
+         ON dm_peer_membership.channel_id = c.id
+        AND c.channel_type = 'dm'
+        AND dm_peer_membership.user_id <> $1
+        AND dm_peer_membership.status IN ('active', 'muted')
+       LEFT JOIN app_users dm_peer_user
+         ON dm_peer_user.id = dm_peer_membership.user_id
+        AND dm_peer_user.status = 'active'
+        AND COALESCE(dm_peer_user.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
+       LEFT JOIN player_profiles dm_peer_profile
+         ON dm_peer_profile.user_id = dm_peer_membership.user_id
        LEFT JOIN LATERAL (
          SELECT COUNT(*)::int AS count
          FROM chat_messages msg
@@ -1509,9 +1537,9 @@ export const communityMessagingQueries = {
   ): Promise<ChatDmRequest> => {
     const result = await db.query<ChatDmRequest>(
       `UPDATE chat_dm_requests
-       SET status = $2,
+       SET status = $2::chat_dm_request_status,
            channel_id = COALESCE($3::uuid, channel_id),
-           responded_at = CASE WHEN $2 IN ('accepted', 'declined') THEN NOW() ELSE responded_at END,
+           responded_at = CASE WHEN $2::chat_dm_request_status IN ('accepted'::chat_dm_request_status, 'declined'::chat_dm_request_status) THEN NOW() ELSE responded_at END,
            updated_at = NOW()
        WHERE id = $1
        RETURNING *`,
@@ -1774,17 +1802,34 @@ export const communityMessagingQueries = {
   },
 
   completeAttachment: async (
-    input: { id: string; channelId: string; uploaderUserId: string; storageKey: string; mimeType: ChatAttachment["mime_type"]; byteSize: number; width?: number | null; height?: number | null; sha256: string },
+    input: { id: string; channelId: string; uploaderUserId: string; attachmentType: ChatAttachment["attachment_type"]; storageKey: string; mimeType: ChatAttachment["mime_type"]; byteSize: number; width?: number | null; height?: number | null; sha256: string },
     db: Queryable = dbPool
   ): Promise<ChatAttachment | null> => {
     const result = await db.query<ChatAttachment>(
       `UPDATE chat_attachments
-       SET status = 'ready', storage_key = $4, mime_type = $5, byte_size = $6,
-           width = $7, height = $8, sha256 = $9, ready_at = NOW(), updated_at = NOW()
+       SET status = 'ready',
+           attachment_type = $4,
+           storage_key = $5,
+           mime_type = $6,
+           byte_size = $7,
+           width = $8,
+           height = $9,
+           sha256 = $10,
+           metadata = metadata || jsonb_build_object(
+             'security_scan',
+             jsonb_build_object(
+               'status', 'pending',
+               'provider', 'deferred',
+               'required', ($4 = 'document'),
+               'checked_at', NULL
+             )
+           ),
+           ready_at = NOW(),
+           updated_at = NOW()
        WHERE id = $1 AND channel_id = $2 AND uploader_user_id = $3
          AND status = 'pending' AND expires_at > NOW()
        RETURNING *`,
-      [input.id, input.channelId, input.uploaderUserId, input.storageKey, input.mimeType, input.byteSize, input.width ?? null, input.height ?? null, input.sha256]
+      [input.id, input.channelId, input.uploaderUserId, input.attachmentType, input.storageKey, input.mimeType, input.byteSize, input.width ?? null, input.height ?? null, input.sha256]
     );
     return result.rows[0] ?? null;
   },

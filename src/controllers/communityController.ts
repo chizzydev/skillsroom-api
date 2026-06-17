@@ -233,7 +233,7 @@ export const communityController = {
 
   completeChatAttachment: async (req: Request, res: Response) => {
     res.json(ok(await communityMessagingService.completeAttachment(requireUser(req), requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"), requiredParam(req.params.attachmentId, "attachmentId"), {
-      storageKey: req.body.storage_key, mimeType: req.body.mime_type, byteSize: req.body.byte_size,
+      attachmentType: req.body.attachment_type, storageKey: req.body.storage_key, mimeType: req.body.mime_type, byteSize: req.body.byte_size,
       width: req.body.width, height: req.body.height, sha256: req.body.sha256
     })));
   },

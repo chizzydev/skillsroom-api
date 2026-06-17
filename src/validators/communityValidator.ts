@@ -43,7 +43,7 @@ export const sendChatMessageSchema = z.object({
   client_message_id: z.string().trim().min(8).max(80).regex(/^[A-Za-z0-9:_-]+$/).optional(),
   reply_to_message_id: z.string().uuid().optional(),
   attachment_ids: z.array(z.string().uuid()).max(4).default([])
-}).refine((value) => Boolean(value.body || value.attachment_ids.length), { message: "Message text or an image is required." });
+}).refine((value) => Boolean(value.body || value.attachment_ids.length), { message: "Message text or an attachment is required." });
 
 export const editChatMessageSchema = z.object({
   body: z.string().trim().min(1).max(1000)
@@ -90,13 +90,37 @@ export const reserveChatAttachmentSchema = z.object({
   original_name: z.string().trim().min(1).max(180).optional()
 });
 
+const imageAttachmentMimes = ["image/jpeg", "image/png", "image/webp"] as const;
+const documentAttachmentMimes = [
+  "application/pdf",
+  "application/msword",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.oasis.opendocument.text",
+  "text/plain"
+] as const;
+
 export const completeChatAttachmentSchema = z.object({
-  storage_key: z.string().trim().regex(/^chat-image-v1_[0-9a-f-]{36}\.(jpg|png|webp)$/),
-  mime_type: z.enum(["image/jpeg", "image/png", "image/webp"]),
-  byte_size: z.number().int().min(1).max(8 * 1024 * 1024),
+  attachment_type: z.enum(["image", "document"]).default("image"),
+  storage_key: z.string().trim().regex(/^chat-(?:image|media)-v1_[0-9a-f-]{36}\.(jpg|png|webp|pdf|doc|docx|odt|txt)$/),
+  mime_type: z.enum([...imageAttachmentMimes, ...documentAttachmentMimes]),
+  byte_size: z.number().int().min(1).max(12 * 1024 * 1024),
   width: z.number().int().min(1).max(12000).optional(),
   height: z.number().int().min(1).max(12000).optional(),
   sha256: z.string().regex(/^[0-9a-f]{64}$/)
+}).superRefine((value, ctx) => {
+  const isImage = imageAttachmentMimes.includes(value.mime_type as (typeof imageAttachmentMimes)[number]);
+  if (value.attachment_type === "image" && !isImage) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["mime_type"], message: "Image attachments must be JPG, PNG, or WEBP." });
+  }
+  if (value.attachment_type === "document" && isImage) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["mime_type"], message: "Document attachments must use an approved document type." });
+  }
+  if (value.attachment_type === "image" && value.byte_size > 8 * 1024 * 1024) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["byte_size"], message: "Images must be 8MB or smaller." });
+  }
+  if (value.attachment_type === "document" && (value.width || value.height)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["width"], message: "Document attachments cannot include image dimensions." });
+  }
 });
 
 export const chatMediaQuerySchema = z.object({
