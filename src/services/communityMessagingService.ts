@@ -20,7 +20,7 @@ import { realtimeEventService } from "./realtimeEventService.js";
 import { securityEventService } from "./securityEventService.js";
 
 const GLOBAL_LOBBY_SLUG = "global_lobby";
-const MESSAGE_MAX_LENGTH = 1000;
+const MESSAGE_MAX_LENGTH = 5000;
 const DUPLICATE_WINDOW_MS = 45_000;
 const USER_BURST_WINDOW_MS = 30_000;
 const USER_BURST_LIMIT = 8;

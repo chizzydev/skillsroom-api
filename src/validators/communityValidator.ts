@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+const chatMessageMaxLength = 5000;
+
 export const notificationQuerySchema = z.object({
   status: z.enum(["unread", "read", "archived"]).optional()
 });
@@ -39,14 +41,14 @@ export const chatMessageSearchQuerySchema = z.object({
 ), { message: "Choose at least one search filter." });
 
 export const sendChatMessageSchema = z.object({
-  body: z.string().trim().max(1000).default(""),
+  body: z.string().trim().max(chatMessageMaxLength).default(""),
   client_message_id: z.string().trim().min(8).max(80).regex(/^[A-Za-z0-9:_-]+$/).optional(),
   reply_to_message_id: z.string().uuid().optional(),
   attachment_ids: z.array(z.string().uuid()).max(4).default([])
 }).refine((value) => Boolean(value.body || value.attachment_ids.length), { message: "Message text or an attachment is required." });
 
 export const editChatMessageSchema = z.object({
-  body: z.string().trim().min(1).max(1000)
+  body: z.string().trim().min(1).max(chatMessageMaxLength)
 });
 
 export const createChatChannelSchema = z.object({
@@ -183,7 +185,7 @@ export const pinChatMessageSchema = z.object({
 });
 
 export const systemChatMessageSchema = z.object({
-  body: z.string().trim().min(1).max(1000),
+  body: z.string().trim().min(1).max(chatMessageMaxLength),
   system_type: z.enum(["tournament_win", "room_completed", "announcement"]),
   metadata: z.record(z.string(), z.unknown()).optional()
 });
