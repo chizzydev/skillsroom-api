@@ -49,7 +49,7 @@ export const matchRoomQueries = {
          ON mp.match_room_id = mr.id
         AND mp.participant_status = 'joined'
        WHERE mr.status = ANY($1::match_room_status[])
-          OR ($2::uuid IS NOT NULL AND $3::boolean AND mr.created_by_user_id = $2 AND mr.status = 'draft')
+          OR ($2::text IS NOT NULL AND $3::boolean AND mr.created_by_user_id = $2 AND mr.status = 'draft')
        GROUP BY mr.id
        ORDER BY mr.created_at DESC
        LIMIT 50`,
