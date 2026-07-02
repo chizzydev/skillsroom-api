@@ -3,6 +3,7 @@ export type UserRole = "player" | "support" | "moderator" | "admin" | "owner";
 export type AuthenticatedUser = {
   id: string;
   email?: string;
+  emailVerified?: boolean;
   role: UserRole;
   status: "active" | "locked" | "disabled";
   sessionId?: string;

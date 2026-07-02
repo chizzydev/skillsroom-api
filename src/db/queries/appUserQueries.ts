@@ -8,6 +8,8 @@ type ModerationStatus = "clear" | "watchlisted" | "restricted" | "suspended" | "
 export type AppUserRow = {
   id: string;
   email: string | null;
+  email_verified: boolean;
+  email_verified_at: string | null;
   display_name: string | null;
   role: UserRole;
   status: AccountStatus;
@@ -19,6 +21,8 @@ export type AppUserRow = {
 type UpsertAppUserInput = {
   id: string;
   email?: string;
+  emailVerified?: boolean;
+  emailVerifiedAt?: Date | null;
   displayName?: string;
   role?: UserRole;
   status?: AccountStatus;
@@ -26,11 +30,19 @@ type UpsertAppUserInput = {
 
 export const appUserQueries = {
   upsert: async (input: UpsertAppUserInput, db: Queryable = dbPool): Promise<AppUserRow> => {
+    const emailVerified = input.emailVerified ?? true;
+    const emailVerifiedAt = emailVerified ? input.emailVerifiedAt ?? new Date() : null;
     const result = await db.query<AppUserRow>(
-      `INSERT INTO app_users (id, email, display_name, role, status)
-       VALUES ($1, $2, $3, $4, $5)
+      `INSERT INTO app_users (id, email, email_verified, email_verified_at, display_name, role, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
        ON CONFLICT (id) DO UPDATE
          SET email = COALESCE(EXCLUDED.email, app_users.email),
+             email_verified = app_users.email_verified OR EXCLUDED.email_verified,
+             email_verified_at = CASE
+               WHEN app_users.email_verified_at IS NOT NULL THEN app_users.email_verified_at
+               WHEN EXCLUDED.email_verified = TRUE THEN COALESCE(EXCLUDED.email_verified_at, NOW())
+               ELSE NULL
+             END,
              display_name = COALESCE(EXCLUDED.display_name, app_users.display_name),
              role = EXCLUDED.role,
              status = EXCLUDED.status,
@@ -39,6 +51,8 @@ export const appUserQueries = {
       [
         input.id,
         input.email ?? null,
+        emailVerified,
+        emailVerifiedAt,
         input.displayName ?? null,
         input.role ?? "player",
         input.status ?? "active"
@@ -73,6 +87,19 @@ export const appUserQueries = {
           OR p.username_normalized = $1
        LIMIT 1`,
       [normalized]
+    );
+    return result.rows[0] ?? null;
+  },
+
+  markEmailVerified: async (userId: string, db: Queryable = dbPool): Promise<AppUserRow | null> => {
+    const result = await db.query<AppUserRow>(
+      `UPDATE app_users
+       SET email_verified = TRUE,
+           email_verified_at = COALESCE(email_verified_at, NOW()),
+           updated_at = NOW()
+       WHERE id = $1
+       RETURNING *`,
+      [userId]
     );
     return result.rows[0] ?? null;
   },

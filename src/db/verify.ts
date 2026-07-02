@@ -38,6 +38,7 @@ const requiredTables = [
   "auth_password_credentials",
   "auth_sessions",
   "auth_google_identities",
+  "auth_email_verification_tokens",
   "auth_password_reset_tokens",
   "auth_login_attempts",
   "auth_audit_events",

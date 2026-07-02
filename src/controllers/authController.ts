@@ -8,6 +8,8 @@ import { AppError } from "../utils/AppError.js";
 import { ok } from "../utils/apiResponse.js";
 import { buildRequestContext } from "../utils/requestMeta.js";
 import type {
+  EmailVerificationCompleteRequest,
+  EmailVerificationRequest,
   GoogleAuthRequest,
   LoginRequest,
   OwnerSetupRequest,
@@ -31,11 +33,27 @@ export const authController = {
   },
 
   register: async (req: Request, res: Response) => {
-    const session = await ownedAuthService.register(
+    const result = await ownedAuthService.register(
       req.body as RegisterRequest,
       buildRequestContext(req)
     );
-    res.status(201).json(ok(session));
+    res.status(201).json(ok(result));
+  },
+
+  requestEmailVerification: async (req: Request, res: Response) => {
+    const result = await ownedAuthService.requestEmailVerification(
+      req.body as EmailVerificationRequest,
+      buildRequestContext(req)
+    );
+    res.json(ok(result));
+  },
+
+  completeEmailVerification: async (req: Request, res: Response) => {
+    const result = await ownedAuthService.completeEmailVerification(
+      req.body as EmailVerificationCompleteRequest,
+      buildRequestContext(req)
+    );
+    res.json(ok(result));
   },
 
   login: async (req: Request, res: Response) => {

@@ -15,6 +15,7 @@ import { hashPassword, verifyPassword } from "./passwordService.js";
 import { verifyGoogleIdToken } from "./googleIdentityService.js";
 import { communityReferralService } from "./communityReferralService.js";
 import { createStepUpToken, getStepUpExpiresAt } from "./adminStepUpService.js";
+import { authEmailConfigured, sendPasswordResetEmail, sendVerificationEmail } from "./authEmailService.js";
 import type {
   AuthAttemptContext,
   AuthenticatedUser,
@@ -22,6 +23,8 @@ import type {
   AuthSessionSummary
 } from "../types/auth.js";
 import type {
+  EmailVerificationCompleteRequest,
+  EmailVerificationRequest,
   GoogleAuthRequest,
   LoginRequest,
   OwnerSetupRequest,
@@ -38,6 +41,8 @@ const ACCESS_TOKEN_TYPE = "access";
 const REFRESH_TOKEN_BYTES = 48;
 const RESET_TOKEN_BYTES = 32;
 const RESET_TOKEN_TTL_MS = 30 * 60 * 1000;
+const EMAIL_VERIFICATION_TOKEN_BYTES = 32;
+const EMAIL_VERIFICATION_TTL_MS = 24 * 60 * 60 * 1000;
 
 type AccessTokenPayload = {
   sub: string;
@@ -55,6 +60,7 @@ function toAuthUser(row: AppUserRow, sessionId?: string, payload?: Partial<Acces
   return {
     id: row.id,
     email: row.email ?? undefined,
+    emailVerified: row.email_verified,
     role: row.role,
     status: row.status,
     provider: "skill-rooms",
@@ -117,6 +123,14 @@ function createAccessToken(user: AuthenticatedUser, sessionId: string) {
 
 function createRefreshToken() {
   return randomBytes(REFRESH_TOKEN_BYTES).toString("base64url");
+}
+
+function verificationUrl(token: string) {
+  return new URL(`/verify-email?token=${encodeURIComponent(token)}`, env.WEB_APP_ORIGIN).toString();
+}
+
+function resetPasswordUrl(token: string) {
+  return new URL(`/reset-password?token=${encodeURIComponent(token)}`, env.WEB_APP_ORIGIN).toString();
 }
 
 function cleanUsername(value: string) {
@@ -270,7 +284,14 @@ export const ownedAuthService = {
     }
   },
 
-  register: async (input: RegisterRequest, context: AuthAttemptContext): Promise<AuthSessionResponse> => {
+  register: async (
+    input: RegisterRequest,
+    context: AuthAttemptContext
+  ): Promise<{ verification_required: true; email: string; verification_token?: string }> => {
+    if (env.NODE_ENV === "production" && !authEmailConfigured()) {
+      throw new AppError("Email verification is not ready right now. Please try again shortly.", 503, "EMAIL_VERIFICATION_UNAVAILABLE");
+    }
+
     const existing = await appUserQueries.findByEmail(input.email);
     if (existing) {
       await authQueries.recordLoginAttempt({
@@ -296,6 +317,7 @@ export const ownedAuthService = {
       throw new AppError("That username is already taken.", 409, "USERNAME_EXISTS");
     }
 
+    const verificationToken = randomBytes(EMAIL_VERIFICATION_TOKEN_BYTES).toString("base64url");
     const client = await dbPool.connect();
     try {
       await client.query("BEGIN");
@@ -303,6 +325,8 @@ export const ownedAuthService = {
         {
           id: randomUUID(),
           email: input.email,
+          emailVerified: false,
+          emailVerifiedAt: null,
           displayName: input.username,
           role: "player",
           status: "active"
@@ -339,8 +363,27 @@ export const ownedAuthService = {
         },
         client
       );
+      await authQueries.createEmailVerificationToken(
+        {
+          userId: user.id,
+          email: input.email,
+          tokenHash: hashOpaqueToken(verificationToken),
+          expiresAt: new Date(Date.now() + EMAIL_VERIFICATION_TTL_MS)
+        },
+        client
+      );
       await client.query("COMMIT");
-      return buildSessionResponse(user, context);
+      if (authEmailConfigured()) {
+        await sendVerificationEmail({
+          email: input.email,
+          verificationUrl: verificationUrl(verificationToken)
+        }).catch(() => undefined);
+      }
+      return {
+        verification_required: true,
+        email: input.email,
+        ...(env.NODE_ENV === "production" ? {} : { verification_token: verificationToken })
+      };
     } catch (error) {
       await client.query("ROLLBACK");
       throw error;
@@ -376,7 +419,19 @@ export const ownedAuthService = {
         ipHash: hashIp(context.ipAddress),
         userAgent: context.userAgent
       });
-      throw new AppError("This account is not active.", 403, "ACCOUNT_NOT_ACTIVE");
+      throw new AppError("This account is not active right now.", 403, "ACCOUNT_NOT_ACTIVE");
+    }
+
+    if (!user.email_verified) {
+      await authQueries.recordLoginAttempt({
+        email: identifier,
+        userId: user.id,
+        success: false,
+        reason: "email_not_verified",
+        ipHash: hashIp(context.ipAddress),
+        userAgent: context.userAgent
+      });
+      throw new AppError("Check your email and confirm your account before signing in.", 403, "EMAIL_NOT_VERIFIED");
     }
 
     await authQueries.recordLoginAttempt({
@@ -396,16 +451,16 @@ export const ownedAuthService = {
     context: AuthAttemptContext
   ): Promise<{ step_up_token: string; expires_at: string }> => {
     if (!["support", "moderator", "admin", "owner"].includes(actor.role)) {
-      throw new AppError("Admin access is required for step-up confirmation.", 403, "ADMIN_STEP_UP_FORBIDDEN");
+      throw new AppError("This action is only available to admin accounts.", 403, "ADMIN_STEP_UP_FORBIDDEN");
     }
     if (!actor.sessionId) {
-      throw new AppError("Authenticated session is required for admin step-up.", 401, "SESSION_REQUIRED");
+      throw new AppError("Your session has ended. Sign in again and try once more.", 401, "SESSION_REQUIRED");
     }
 
     const credential = await authQueries.findCredential(actor.id);
     if (!credential) {
       throw new AppError(
-        "This admin account does not have a password configured for step-up confirmation.",
+        "This admin account does not have a Skillsroom password yet.",
         409,
         "STEP_UP_PASSWORD_NOT_CONFIGURED"
       );
@@ -422,7 +477,7 @@ export const ownedAuthService = {
         userAgent: context.userAgent,
         metadata: { reason: "invalid_password" }
       });
-      throw new AppError("Password confirmation failed.", 401, "STEP_UP_INVALID_CREDENTIALS");
+      throw new AppError("That password was not correct.", 401, "STEP_UP_INVALID_CREDENTIALS");
     }
 
     const issuedAtMs = Date.now();
@@ -444,6 +499,67 @@ export const ownedAuthService = {
     };
   },
 
+  requestEmailVerification: async (
+    input: EmailVerificationRequest,
+    context: AuthAttemptContext
+  ): Promise<{ sent: boolean; already_verified?: boolean; verification_token?: string }> => {
+    if (env.NODE_ENV === "production" && !authEmailConfigured()) {
+      throw new AppError("Email verification is not ready right now. Please try again shortly.", 503, "EMAIL_VERIFICATION_UNAVAILABLE");
+    }
+
+    const user = await appUserQueries.findByEmail(input.email);
+    if (!user) return { sent: true };
+    if (user.email_verified) return { sent: true, already_verified: true };
+
+    const token = randomBytes(EMAIL_VERIFICATION_TOKEN_BYTES).toString("base64url");
+    await authQueries.createEmailVerificationToken({
+      userId: user.id,
+      email: input.email,
+      tokenHash: hashOpaqueToken(token),
+      expiresAt: new Date(Date.now() + EMAIL_VERIFICATION_TTL_MS)
+    });
+    await authQueries.recordAuditEvent({
+      eventName: "auth.email_verification_requested",
+      userId: user.id,
+      email: user.email ?? undefined,
+      ipHash: hashIp(context.ipAddress),
+      userAgent: context.userAgent
+    });
+
+    if (authEmailConfigured()) {
+      await sendVerificationEmail({
+        email: input.email,
+        verificationUrl: verificationUrl(token)
+      }).catch(() => undefined);
+    }
+
+    return {
+      sent: true,
+      ...(env.NODE_ENV === "production" ? {} : { verification_token: token })
+    };
+  },
+
+  completeEmailVerification: async (
+    input: EmailVerificationCompleteRequest,
+    context: AuthAttemptContext
+  ): Promise<{ email_verified: true }> => {
+    const consumed = await authQueries.consumeEmailVerificationToken(hashOpaqueToken(input.token));
+    if (!consumed) {
+      throw new AppError("This verification link is no longer valid.", 400, "INVALID_EMAIL_VERIFICATION_TOKEN");
+    }
+
+    await appUserQueries.markEmailVerified(consumed.user_id);
+    await authQueries.recordAuditEvent({
+      eventName: "auth.email_verified",
+      userId: consumed.user_id,
+      email: consumed.email,
+      ipHash: hashIp(context.ipAddress),
+      userAgent: context.userAgent
+    });
+
+    return { email_verified: true };
+  },
+
   google: async (input: GoogleAuthRequest, context: AuthAttemptContext): Promise<AuthSessionResponse> => {
     const googleAccount = await verifyGoogleIdToken(input.id_token);
     const client = await dbPool.connect();
@@ -462,6 +578,7 @@ export const ownedAuthService = {
           {
             id: randomUUID(),
             email: googleAccount.email,
+            emailVerified: true,
             displayName: username,
             role: "player",
             status: "active"
@@ -489,6 +606,9 @@ export const ownedAuthService = {
           client
         );
       } else {
+        if (!user.email_verified) {
+          user = (await appUserQueries.markEmailVerified(user.id, client)) ?? user;
+        }
         const profile = await profileQueries.findProfileByUserId(user.id, client);
         if (!profile) {
           const username = await nextAvailableUsername(usernameFromGoogleAccount(googleAccount), client);
@@ -566,12 +686,16 @@ export const ownedAuthService = {
       await client.query("BEGIN");
       const user = await appUserQueries.findById(actor.id, client);
       if (!user || user.status !== "active") {
-        throw new AppError("Authenticated account is not active.", 403, "ACCOUNT_NOT_ACTIVE");
+        throw new AppError("This account is not active right now.", 403, "ACCOUNT_NOT_ACTIVE");
       }
 
       const existingIdentity = await authQueries.findGoogleIdentityBySub(googleAccount.sub, client);
       if (existingIdentity && existingIdentity.user_id !== actor.id) {
-        throw new AppError("This Google account is already linked to another Skillsroom account.", 409, "GOOGLE_ALREADY_LINKED");
+        throw new AppError("That Google account is already linked to another Skillsroom account.", 409, "GOOGLE_ALREADY_LINKED");
+      }
+
+      if (!user.email_verified) {
+        await appUserQueries.markEmailVerified(user.id, client);
       }
 
       await authQueries.upsertGoogleIdentity(
@@ -610,12 +734,12 @@ export const ownedAuthService = {
   refresh: async (refreshToken: string, context: AuthAttemptContext): Promise<AuthSessionResponse> => {
     const session = await authQueries.findActiveSessionByRefreshHash(hashOpaqueToken(refreshToken));
     if (!session) {
-      throw new AppError("Refresh token is invalid or has expired.", 401, "INVALID_REFRESH_TOKEN");
+      throw new AppError("Your sign-in has expired. Please sign in again.", 401, "INVALID_REFRESH_TOKEN");
     }
 
     const user = await appUserQueries.findById(session.user_id);
     if (!user || user.status !== "active") {
-      throw new AppError("Authenticated account is not active.", 403, "ACCOUNT_NOT_ACTIVE");
+      throw new AppError("This account is not active right now.", 403, "ACCOUNT_NOT_ACTIVE");
     }
 
     const nextRefreshToken = createRefreshToken();
@@ -628,7 +752,7 @@ export const ownedAuthService = {
       expiresAt: refreshTokenExpiresAt
     });
     if (!rotated) {
-      throw new AppError("Refresh token is invalid or has expired.", 401, "INVALID_REFRESH_TOKEN");
+      throw new AppError("Your sign-in has expired. Please sign in again.", 401, "INVALID_REFRESH_TOKEN");
     }
 
     const authUser = toAuthUser(user, rotated.id);
@@ -703,6 +827,10 @@ export const ownedAuthService = {
     input: PasswordResetRequest,
     context: AuthAttemptContext
   ): Promise<{ reset_token?: string }> => {
+    if (env.NODE_ENV === "production" && !authEmailConfigured()) {
+      throw new AppError("Password email delivery is not configured yet.", 503, "PASSWORD_EMAIL_UNAVAILABLE");
+    }
+
     const user = await appUserQueries.findByEmail(input.email);
     if (!user) return {};
 
@@ -720,6 +848,14 @@ export const ownedAuthService = {
       userAgent: context.userAgent
     });
 
+    if (authEmailConfigured()) {
+      await sendPasswordResetEmail({
+        email: input.email,
+        resetUrl: resetPasswordUrl(token),
+        label: "Use the link below to set or reset your Skillsroom password:"
+      }).catch(() => undefined);
+    }
+
     return env.NODE_ENV === "production" ? {} : { reset_token: token };
   },
 
@@ -729,7 +865,7 @@ export const ownedAuthService = {
   ): Promise<void> => {
     const consumed = await authQueries.consumePasswordResetToken(hashOpaqueToken(input.token));
     if (!consumed) {
-      throw new AppError("Password reset token is invalid or has expired.", 400, "INVALID_RESET_TOKEN");
+      throw new AppError("This password link is no longer valid.", 400, "INVALID_RESET_TOKEN");
     }
 
     await authQueries.createCredential(consumed.user_id, await hashPassword(input.password));
@@ -745,27 +881,27 @@ export const ownedAuthService = {
   verifyAccessToken: async (token: string): Promise<AuthenticatedUser> => {
     const [prefix, encodedPayload, providedSignature] = token.split(".");
     if (prefix !== ACCESS_TOKEN_PREFIX || !encodedPayload || !providedSignature) {
-      throw new AppError("Access token is invalid.", 401, "INVALID_ACCESS_TOKEN");
+      throw new AppError("Your sign-in details are not valid.", 401, "INVALID_ACCESS_TOKEN");
     }
 
     const expectedSignature = sign(encodedPayload);
     if (!safeEqual(providedSignature, expectedSignature)) {
-      throw new AppError("Access token is invalid.", 401, "INVALID_ACCESS_TOKEN");
+      throw new AppError("Your sign-in details are not valid.", 401, "INVALID_ACCESS_TOKEN");
     }
 
     const payload = decodePayload(encodedPayload);
     if (payload.type !== ACCESS_TOKEN_TYPE || payload.exp <= Math.floor(Date.now() / 1000)) {
-      throw new AppError("Access token has expired.", 401, "ACCESS_TOKEN_EXPIRED");
+      throw new AppError("Your sign-in has expired. Please sign in again.", 401, "ACCESS_TOKEN_EXPIRED");
     }
 
     const session = await authQueries.findActiveSessionById(payload.sid);
     if (!session || session.user_id !== payload.sub) {
-      throw new AppError("Authenticated session is no longer active.", 401, "SESSION_REVOKED");
+      throw new AppError("This session is no longer active. Please sign in again.", 401, "SESSION_REVOKED");
     }
 
     const user = await appUserQueries.findById(payload.sub);
     if (!user || user.status !== "active") {
-      throw new AppError("Authenticated account is not active.", 403, "ACCOUNT_NOT_ACTIVE");
+      throw new AppError("This account is not active right now.", 403, "ACCOUNT_NOT_ACTIVE");
     }
 
     await authQueries.touchSession(session.id);

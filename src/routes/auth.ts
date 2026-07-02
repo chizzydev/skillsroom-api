@@ -5,6 +5,8 @@ import { sensitiveMutationLimiter } from "../middleware/rateLimiter.js";
 import { validateRequest } from "../middleware/validateRequest.js";
 import {
   devTokenRequestSchema,
+  emailVerificationCompleteSchema,
+  emailVerificationRequestSchema,
   googleAuthRequestSchema,
   loginRequestSchema,
   ownerSetupRequestSchema,
@@ -30,6 +32,18 @@ authRouter.post(
   sensitiveMutationLimiter,
   validateRequest({ body: registerRequestSchema }),
   asyncHandler(authController.register)
+);
+authRouter.post(
+  "/email-verification/request",
+  sensitiveMutationLimiter,
+  validateRequest({ body: emailVerificationRequestSchema }),
+  asyncHandler(authController.requestEmailVerification)
+);
+authRouter.post(
+  "/email-verification/complete",
+  sensitiveMutationLimiter,
+  validateRequest({ body: emailVerificationCompleteSchema }),
+  asyncHandler(authController.completeEmailVerification)
 );
 authRouter.post(
   "/login",

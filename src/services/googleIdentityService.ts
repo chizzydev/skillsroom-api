@@ -14,7 +14,7 @@ type GoogleClaims = {
 
 export async function verifyGoogleIdToken(idToken: string) {
   if (!env.GOOGLE_CLIENT_ID) {
-    throw new AppError("Google sign-in is not configured.", 503, "GOOGLE_AUTH_NOT_CONFIGURED");
+    throw new AppError("Google sign-in is not ready yet.", 503, "GOOGLE_AUTH_NOT_CONFIGURED");
   }
 
   const { payload } = await jwtVerify(idToken, googleJwks, {
@@ -24,7 +24,7 @@ export async function verifyGoogleIdToken(idToken: string) {
   const claims = payload as GoogleClaims;
 
   if (!claims.sub || !claims.email || claims.email_verified !== true) {
-    throw new AppError("Google account could not be verified.", 401, "GOOGLE_ACCOUNT_NOT_VERIFIED");
+    throw new AppError("That Google account could not be verified.", 401, "GOOGLE_ACCOUNT_NOT_VERIFIED");
   }
 
   return {

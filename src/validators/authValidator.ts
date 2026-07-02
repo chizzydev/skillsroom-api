@@ -55,6 +55,14 @@ export const passwordResetCompleteSchema = z.object({
   password: z.string().min(10).max(128)
 });
 
+export const emailVerificationRequestSchema = z.object({
+  email: z.string().email().trim().toLowerCase()
+});
+
+export const emailVerificationCompleteSchema = z.object({
+  token: z.string().min(32)
+});
+
 export const ownerSetupRequestSchema = z.object({
   email: z.string().email().trim().toLowerCase(),
   password: z.string().min(12).max(128),
@@ -72,4 +80,6 @@ export type GoogleAuthRequest = z.infer<typeof googleAuthRequestSchema>;
 export type RefreshRequest = z.infer<typeof refreshRequestSchema>;
 export type PasswordResetRequest = z.infer<typeof passwordResetRequestSchema>;
 export type PasswordResetCompleteRequest = z.infer<typeof passwordResetCompleteSchema>;
+export type EmailVerificationRequest = z.infer<typeof emailVerificationRequestSchema>;
+export type EmailVerificationCompleteRequest = z.infer<typeof emailVerificationCompleteSchema>;
 export type OwnerSetupRequest = z.infer<typeof ownerSetupRequestSchema>;

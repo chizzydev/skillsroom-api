@@ -34,6 +34,14 @@ export type AuthGoogleIdentityRow = {
   metadata: Record<string, unknown>;
 };
 
+export type AuthEmailVerificationTokenRow = {
+  user_id: string;
+  email: string;
+  token_hash: string;
+  expires_at: string;
+  used_at: string | null;
+};
+
 export const authQueries = {
   createCredential: async (
     userId: string,
@@ -356,6 +364,33 @@ export const authQueries = {
        VALUES ($1, $2, $3)`,
       [input.userId, input.tokenHash, input.expiresAt]
     );
+  },
+
+  createEmailVerificationToken: async (
+    input: { userId: string; email: string; tokenHash: string; expiresAt: Date },
+    db: Queryable = dbPool
+  ): Promise<void> => {
+    await db.query(
+      `INSERT INTO auth_email_verification_tokens (user_id, email, token_hash, expires_at)
+       VALUES ($1, $2, $3, $4)`,
+      [input.userId, input.email, input.tokenHash, input.expiresAt]
+    );
+  },
+
+  consumeEmailVerificationToken: async (
+    tokenHash: string,
+    db: Queryable = dbPool
+  ): Promise<AuthEmailVerificationTokenRow | null> => {
+    const result = await db.query<AuthEmailVerificationTokenRow>(
+      `UPDATE auth_email_verification_tokens
+       SET used_at = NOW()
+       WHERE token_hash = $1
+         AND used_at IS NULL
+         AND expires_at > NOW()
+       RETURNING user_id, email, token_hash, expires_at, used_at`,
+      [tokenHash]
+    );
+    return result.rows[0] ?? null;
   },
 
   consumePasswordResetToken: async (
