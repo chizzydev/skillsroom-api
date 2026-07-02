@@ -79,7 +79,7 @@ function metadataString(metadata: JsonRecord, key: string) {
 }
 
 export const matchRoomService = {
-  listLobby: async (status?: MatchRoomStatus) => matchRoomQueries.listLobby(status),
+  listLobby: async (status: MatchRoomStatus | undefined, actor: AuthenticatedUser) => matchRoomQueries.listLobby(status, actor.id),
 
   createRoom: async (input: CreateRoomInput): Promise<MatchRoom> => {
     const client = await dbPool.connect();

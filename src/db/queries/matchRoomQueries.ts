@@ -34,6 +34,7 @@ export type CreateParticipantInput = {
 export const matchRoomQueries = {
   listLobby: async (
     status?: MatchRoomStatus,
+    actorUserId?: string,
     db: Queryable = dbPool
   ): Promise<Array<MatchRoom & { participant_count: number }>> => {
     const visibleStatuses = status
@@ -48,10 +49,11 @@ export const matchRoomQueries = {
          ON mp.match_room_id = mr.id
         AND mp.participant_status = 'joined'
        WHERE mr.status = ANY($1::match_room_status[])
+          OR ($2::uuid IS NOT NULL AND $3::boolean AND mr.created_by_user_id = $2 AND mr.status = 'draft')
        GROUP BY mr.id
        ORDER BY mr.created_at DESC
        LIMIT 50`,
-      [visibleStatuses]
+      [visibleStatuses, actorUserId ?? null, !status]
     );
 
     return result.rows;

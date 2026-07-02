@@ -22,7 +22,7 @@ function requireUser(req: Request) {
 
 export const matchRoomController = {
   list: async (req: Request, res: Response) => {
-    res.json(ok({ rooms: await matchRoomService.listLobby(req.query.status as MatchRoomStatus | undefined) }));
+    res.json(ok({ rooms: await matchRoomService.listLobby(req.query.status as MatchRoomStatus | undefined, requireUser(req)) }));
   },
 
   create: async (req: Request, res: Response) => {
