@@ -140,8 +140,16 @@ export const tournamentController = {
       actor: requireUser(req),
       source: req.body.source,
       amountMinor: req.body.amount_minor,
+      collectionBankName: req.body.collection_bank_name,
+      collectionAccountNumber: req.body.collection_account_number,
+      collectionAccountName: req.body.collection_account_name,
       externalReference: req.body.external_reference,
       proofUrl: req.body.proof_url,
+      payoutRecipientName: req.body.payout_recipient_name,
+      payoutBankName: req.body.payout_bank_name,
+      payoutAccountNumber: req.body.payout_account_number,
+      payoutBankCode: req.body.payout_bank_code,
+      payoutNote: req.body.payout_note,
       notes: req.body.notes,
       metadata: req.body.metadata
     });

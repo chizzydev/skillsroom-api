@@ -5,6 +5,9 @@ const proofUriSchema = appEvidenceUriSchema("Proof must be a hardened Skillsroom
 
 export const submitManualFundingSchema = z.object({
   amount_minor: z.coerce.number().int().min(10_000).max(10_000_000),
+  collection_bank_name: z.string().trim().min(2).max(120),
+  collection_account_number: z.string().trim().regex(/^\d{6,20}$/, "Collection account number must be 6 to 20 digits."),
+  collection_account_name: z.string().trim().min(2).max(120),
   transfer_reference: z.string().trim().min(3).max(120).optional(),
   sender_account_name: z.string().trim().min(2).max(120),
   sender_bank_name: z.string().trim().min(2).max(120),

@@ -58,6 +58,7 @@ import { ledgerService } from "./ledgerService.js";
 import { scheduleNotificationEmails } from "./emailNotificationService.js";
 import { realtimeEventService } from "./realtimeEventService.js";
 import { securityEventService } from "./securityEventService.js";
+import { assertManualCollectionAccount } from "./manualCollectionAccount.js";
 
 const cumulativeTournamentFormats = new Set<TournamentFormat>(["free_for_all", "leaderboard", "race", "time_trial", "grand_prix"]);
 
@@ -135,6 +136,9 @@ type SubmitContributionInput = {
   actor: AuthenticatedUser;
   source: TournamentPrizeSource;
   amountMinor: number;
+  collectionBankName?: string;
+  collectionAccountNumber?: string;
+  collectionAccountName?: string;
   externalReference?: string;
   proofUrl?: string;
   payoutRecipientName?: string;
@@ -5249,6 +5253,14 @@ export const tournamentService = {
 
       if (!input.proofUrl && input.source !== "platform_bonus") {
         throw new AppError("Contribution proof is required.", 400, "TOURNAMENT_CONTRIBUTION_PROOF_REQUIRED");
+      }
+
+      if (input.source !== "platform_bonus") {
+        assertManualCollectionAccount({
+          bankName: input.collectionBankName,
+          accountNumber: input.collectionAccountNumber,
+          accountName: input.collectionAccountName
+        });
       }
 
       const contribution = await tournamentQueries.createPrizeContribution(

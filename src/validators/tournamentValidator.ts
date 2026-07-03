@@ -165,6 +165,9 @@ const proofUriSchema = appEvidenceUriSchema("Proof must be a hardened Skillsroom
 export const submitTournamentContributionSchema = z.object({
   source: z.enum(["participant_entries", "sponsor_contribution", "platform_bonus", "manual_adjustment"]),
   amount_minor: z.coerce.number().int().min(0).max(1_000_000_000),
+  collection_bank_name: z.string().trim().min(2).max(120).optional(),
+  collection_account_number: z.string().trim().regex(/^\d{6,20}$/, "Collection account number must be 6 to 20 digits.").optional(),
+  collection_account_name: z.string().trim().min(2).max(120).optional(),
   external_reference: z.string().trim().min(2).max(160).optional(),
   proof_url: proofUriSchema.optional(),
   payout_recipient_name: z.string().trim().min(2).max(120).optional(),
@@ -175,6 +178,18 @@ export const submitTournamentContributionSchema = z.object({
   notes: z.string().trim().min(2).max(500).optional(),
   metadata: z.record(z.unknown()).optional()
 }).superRefine((value, ctx) => {
+  if (value.source !== "platform_bonus") {
+    if (!value.collection_bank_name) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["collection_bank_name"], message: "Collection bank is required for manual payment proof." });
+    }
+    if (!value.collection_account_number) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["collection_account_number"], message: "Collection account number is required for manual payment proof." });
+    }
+    if (!value.collection_account_name) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["collection_account_name"], message: "Collection account name is required for manual payment proof." });
+    }
+  }
+
   if (value.source !== "participant_entries") return;
 
   if (!value.payout_recipient_name) {

@@ -16,6 +16,7 @@ import { assertMatchTransition } from "./matchStateMachine.js";
 import { realtimeEventService } from "./realtimeEventService.js";
 import { ledgerService } from "./ledgerService.js";
 import { securityEventService } from "./securityEventService.js";
+import { assertManualCollectionAccount } from "./manualCollectionAccount.js";
 
 const operatorRoles = new Set(["support", "moderator", "admin", "owner"]);
 
@@ -23,6 +24,9 @@ type SubmitFundingInput = {
   matchRoomId: string;
   actor: AuthenticatedUser;
   amountMinor: number;
+  collectionBankName: string;
+  collectionAccountNumber: string;
+  collectionAccountName: string;
   transferReference?: string;
   senderAccountName: string;
   senderBankName: string;
@@ -155,6 +159,12 @@ export const manualFundingService = {
           expected_amount_minor: room.entry_amount_minor
         });
       }
+
+      assertManualCollectionAccount({
+        bankName: input.collectionBankName,
+        accountNumber: input.collectionAccountNumber,
+        accountName: input.collectionAccountName
+      });
 
       if (input.payoutAccountNumber || input.payoutBankName || input.payoutRecipientName || input.payoutBankCode || input.payoutNote) {
         if (!input.payoutRecipientName || !input.payoutBankName || !input.payoutAccountNumber) {

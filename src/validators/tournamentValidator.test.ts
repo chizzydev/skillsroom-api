@@ -143,6 +143,9 @@ describe("tournamentValidator", () => {
     const parsed = submitTournamentContributionSchema.parse({
       source: "sponsor_contribution",
       amount_minor: 500000,
+      collection_bank_name: "Opay",
+      collection_account_number: "8134979631",
+      collection_account_name: "Chizaram Anthony Chukwuka",
       proof_url: proofFileUrl
     });
 

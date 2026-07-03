@@ -7,6 +7,9 @@ describe("fundingValidator", () => {
   it("accepts a clear manual funding submission", () => {
     const parsed = submitManualFundingSchema.parse({
       amount_minor: 200000,
+      collection_bank_name: "Opay",
+      collection_account_number: "8134979631",
+      collection_account_name: "Chizaram Anthony Chukwuka",
       transfer_reference: "OPAY-TRX-2026-0001",
       sender_account_name: "Ada Player",
       sender_bank_name: "OPay",
