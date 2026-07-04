@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { profileController } from "../controllers/profileController.js";
 import { requireAuth } from "../middleware/requireAuth.js";
-import { requireRole } from "../middleware/requireRole.js";
+import { requireAnyRole, requireRole } from "../middleware/requireRole.js";
 import { validateRequest } from "../middleware/validateRequest.js";
 import {
   adminGameAccountQuerySchema,
@@ -51,7 +51,7 @@ profilesRouter.get(
 profilesRouter.patch(
   "/admin/game-accounts/:accountId",
   requireAuth,
-  requireRole("support"),
+  requireAnyRole(["moderator", "admin", "owner"]),
   validateRequest({ params: gameAccountParamsSchema, body: reviewGameAccountSchema }),
   asyncHandler(profileController.reviewGameAccount)
 );

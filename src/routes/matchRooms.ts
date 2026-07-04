@@ -13,7 +13,7 @@ import {
   transitionMatchRoomSchema
 } from "../validators/matchRoomValidator.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
-import { submitManualFundingSchema } from "../validators/fundingValidator.js";
+import { payRoomWithBalanceSchema, submitManualFundingSchema } from "../validators/fundingValidator.js";
 import { respondToResultClaimSchema, resultClaimParamsSchema, submitResultClaimSchema } from "../validators/resultValidator.js";
 
 export const matchRoomsRouter = Router();
@@ -72,6 +72,13 @@ matchRoomsRouter.post(
   requireAuth,
   validateRequest({ params: matchRoomParamsSchema, body: submitManualFundingSchema }),
   asyncHandler(fundingController.submitForRoom)
+);
+
+matchRoomsRouter.post(
+  "/:id/balance-funding",
+  requireAuth,
+  validateRequest({ params: matchRoomParamsSchema, body: payRoomWithBalanceSchema }),
+  asyncHandler(fundingController.payWithBalance)
 );
 
 matchRoomsRouter.get(

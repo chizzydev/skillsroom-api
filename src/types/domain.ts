@@ -83,6 +83,27 @@ export type TournamentResultReviewDecision =
 export type SettlementStatus = "reserved" | "payout_pending" | "completed" | "cancelled";
 export type PayoutStatus = "queued" | "completed" | "failed" | "cancelled";
 export type RefundStatus = "queued" | "completed" | "failed" | "cancelled";
+export type WalletAccountStatus = "active" | "frozen" | "closed";
+export type WalletBalanceBucket = "available" | "locked" | "winnings";
+export type WalletLedgerDirection = "credit" | "debit";
+export type WalletLedgerEntryType =
+  | "manual_topup_approved"
+  | "match_hold_created"
+  | "match_hold_released"
+  | "match_hold_captured"
+  | "tournament_hold_created"
+  | "tournament_hold_released"
+  | "tournament_hold_captured"
+  | "match_winnings_credited"
+  | "tournament_winnings_credited"
+  | "payout_requested"
+  | "payout_rejected_returned"
+  | "payout_paid"
+  | "admin_adjustment"
+  | "reversal";
+export type WalletTopupStatus = "submitted" | "approved" | "rejected" | "cancelled";
+export type WalletHoldStatus = "active" | "released" | "captured" | "cancelled" | "expired";
+export type WalletPayoutRequestStatus = "requested" | "approved" | "paid" | "rejected" | "cancelled" | "failed";
 export type ModerationStatus = "clear" | "watchlisted" | "restricted" | "suspended" | "banned";
 export type ModerationActionType = "note" | "warn" | "restrict" | "suspend" | "ban" | "release_hold" | "room_hold";
 export type ModerationActionStatus = "active" | "expired" | "reversed";
@@ -121,6 +142,9 @@ export type CommunityLivestreamTargetType = "tournament" | "match_room";
 export type CommunityLivestreamProvider = "youtube" | "twitch" | "facebook" | "tiktok" | "kick" | "generic";
 export type CommunityLivestreamStatus = "active" | "archived";
 export type CommunityLivestreamVisibility = "public" | "participants";
+export type StreamingProvider = "youtube" | "twitch";
+export type StreamingAccountStatus = "connected" | "needs_reauth" | "revoked" | "manual";
+export type StreamingLiveStatus = "unknown" | "live" | "offline" | "replay" | "unavailable";
 export type TournamentFormat =
   | "single_elimination"
   | "double_elimination"
@@ -206,6 +230,113 @@ export type TournamentPrizeStatus = "planned" | "reserved" | "queued" | "paid" |
 export type TournamentSettlementStatus = "payout_pending" | "completed" | "cancelled";
 export type TournamentPayoutStatus = "queued" | "completed" | "failed" | "cancelled";
 export type TournamentRefundStatus = "queued" | "completed" | "failed" | "cancelled";
+
+export type WalletAccount = {
+  id: string;
+  user_id: string;
+  currency: string;
+  available_balance_minor: number;
+  locked_balance_minor: number;
+  winnings_balance_minor: number;
+  status: WalletAccountStatus;
+  version: number;
+  metadata: JsonRecord;
+  created_at: string;
+  updated_at: string;
+};
+
+export type WalletLedgerEntry = {
+  id: string;
+  transaction_id: string;
+  wallet_account_id: string;
+  user_id: string;
+  bucket: WalletBalanceBucket;
+  entry_type: WalletLedgerEntryType;
+  direction: WalletLedgerDirection;
+  currency: string;
+  amount_minor: number;
+  balance_after_available_minor: number;
+  balance_after_locked_minor: number;
+  balance_after_winnings_minor: number;
+  source_type: string;
+  source_id: string | null;
+  idempotency_key: string;
+  metadata: JsonRecord;
+  created_by_user_id: string | null;
+  created_at: string;
+};
+
+export type WalletTopup = {
+  id: string;
+  wallet_account_id: string | null;
+  user_id: string;
+  currency: string;
+  amount_minor: number;
+  collection_bank_name: string;
+  collection_account_number: string;
+  collection_account_name: string;
+  transfer_reference: string | null;
+  sender_account_name: string | null;
+  sender_bank_name: string | null;
+  proof_url: string;
+  proof_note: string | null;
+  status: WalletTopupStatus;
+  submitted_at: string;
+  reviewed_by_user_id: string | null;
+  reviewed_at: string | null;
+  review_note: string | null;
+  wallet_ledger_transaction_id: string | null;
+  metadata: JsonRecord;
+  created_at: string;
+  updated_at: string;
+};
+
+export type WalletHold = {
+  id: string;
+  wallet_account_id: string;
+  user_id: string;
+  currency: string;
+  amount_minor: number;
+  status: WalletHoldStatus;
+  source_type: string;
+  source_id: string;
+  reason: string;
+  created_ledger_transaction_id: string | null;
+  release_ledger_transaction_id: string | null;
+  capture_ledger_transaction_id: string | null;
+  expires_at: string | null;
+  released_at: string | null;
+  captured_at: string | null;
+  metadata: JsonRecord;
+  created_at: string;
+  updated_at: string;
+};
+
+export type WalletPayoutRequest = {
+  id: string;
+  wallet_account_id: string;
+  user_id: string;
+  currency: string;
+  amount_minor: number;
+  status: WalletPayoutRequestStatus;
+  payout_recipient_name: string;
+  payout_bank_name: string;
+  payout_account_number: string;
+  payout_account_number_masked: string;
+  payout_bank_code: string | null;
+  payout_note: string | null;
+  requested_ledger_transaction_id: string | null;
+  paid_ledger_transaction_id: string | null;
+  requested_at: string;
+  reviewed_by_user_id: string | null;
+  reviewed_at: string | null;
+  review_note: string | null;
+  paid_at: string | null;
+  payment_reference: string | null;
+  metadata: JsonRecord;
+  created_at: string;
+  updated_at: string;
+};
 
 export type MatchRoom = {
   id: string;
@@ -758,6 +889,43 @@ export type CommunityLivestreamLink = {
   archived_by_user_id: string | null;
   metadata: JsonRecord;
   archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type StreamingConnectedAccount = {
+  id: string;
+  user_id: string;
+  provider: StreamingProvider;
+  provider_account_id: string;
+  provider_login: string | null;
+  display_name: string;
+  channel_url: string;
+  avatar_url: string | null;
+  status: StreamingAccountStatus;
+  scopes: string[];
+  access_token_encrypted: string | null;
+  refresh_token_encrypted: string | null;
+  token_expires_at: string | null;
+  live_status: StreamingLiveStatus;
+  live_stream_url: string | null;
+  live_embed_url: string | null;
+  live_title: string | null;
+  last_live_checked_at: string | null;
+  metadata: JsonRecord;
+  created_at: string;
+  updated_at: string;
+};
+
+export type TournamentOfficialStreamer = {
+  id: string;
+  tournament_id: string;
+  streaming_account_id: string;
+  assigned_by_user_id: string;
+  label: string;
+  is_primary: boolean;
+  status: "active" | "archived";
+  metadata: JsonRecord;
   created_at: string;
   updated_at: string;
 };

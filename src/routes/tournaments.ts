@@ -18,6 +18,7 @@ import {
   linkTournamentMatchRoomsSchema,
   listTournamentsQuerySchema,
   listTournamentContributionsQuerySchema,
+  payTournamentEntryWithBalanceSchema,
   registerTournamentSchema,
   reserveTournamentRefundsSchema,
   reserveTournamentSettlementSchema,
@@ -104,6 +105,14 @@ tournamentsRouter.post(
   requireAuth,
   validateRequest({ params: tournamentParamsSchema, body: submitTournamentContributionSchema }),
   asyncHandler(tournamentController.submitContribution)
+);
+
+tournamentsRouter.post(
+  "/:id/balance-entry",
+  tournamentMoneyMutationLimiter,
+  requireAuth,
+  validateRequest({ params: tournamentParamsSchema, body: payTournamentEntryWithBalanceSchema }),
+  asyncHandler(tournamentController.payEntryWithBalance)
 );
 
 tournamentsRouter.post(

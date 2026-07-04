@@ -1,4 +1,5 @@
 import { dbPool } from "../../config/db.js";
+import { AppError } from "../../utils/AppError.js";
 import type {
   JsonRecord,
   PlayerPayoutProfile,
@@ -320,8 +321,8 @@ export const profileQueries = {
       `UPDATE user_game_accounts
        SET status = $2,
            verification_notes = $3,
-           verified_by_user_id = CASE WHEN $2 = 'verified' THEN $4 ELSE verified_by_user_id END,
-           verified_at = CASE WHEN $2 = 'verified' THEN NOW() ELSE verified_at END,
+           verified_by_user_id = CASE WHEN $2 = 'verified' THEN $4 ELSE NULL END,
+           verified_at = CASE WHEN $2 = 'verified' THEN NOW() ELSE NULL END,
            updated_at = NOW()
        WHERE id = $1
        RETURNING *`,
@@ -329,7 +330,7 @@ export const profileQueries = {
     );
 
     const row = result.rows[0];
-    if (!row) throw new Error("Game account status update failed.");
+    if (!row) throw new AppError("That game account is no longer available for review.", 404, "GAME_ACCOUNT_NOT_FOUND");
     return row;
   },
 

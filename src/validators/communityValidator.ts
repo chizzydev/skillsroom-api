@@ -370,6 +370,8 @@ export const announcementParamsSchema = z.object({
 const livestreamTargetTypeSchema = z.enum(["tournament", "match_room"]);
 const livestreamProviderSchema = z.enum(["youtube", "twitch", "facebook", "tiktok", "kick", "generic"]);
 const livestreamVisibilitySchema = z.enum(["public", "participants"]);
+const livestreamStreamRoleSchema = z.enum(["official", "player_a", "player_b"]);
+const livestreamPlaybackStatusSchema = z.enum(["live", "offline", "replay", "unavailable"]);
 
 export const livestreamQuerySchema = z.object({
   target_type: livestreamTargetTypeSchema,
@@ -388,8 +390,10 @@ const livestreamPayloadSchema = z.object({
   target_type: livestreamTargetTypeSchema,
   tournament_id: z.string().uuid().optional(),
   match_room_id: z.string().uuid().optional(),
-  provider: livestreamProviderSchema,
+  provider: livestreamProviderSchema.optional(),
   visibility: livestreamVisibilitySchema.default("public"),
+  stream_role: livestreamStreamRoleSchema.default("official"),
+  playback_status: livestreamPlaybackStatusSchema.default("live"),
   title: z.string().trim().min(3).max(140),
   stream_url: z.string().trim().url().max(500),
   display_order: z.coerce.number().int().min(0).max(100).default(0),

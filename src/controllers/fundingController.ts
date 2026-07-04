@@ -41,6 +41,15 @@ export const fundingController = {
     res.status(201).json(ok({ submission }));
   },
 
+  payWithBalance: async (req: Request, res: Response) => {
+    const result = await manualFundingService.payWithBalance({
+      matchRoomId: requiredParam(req.params.id, "id"),
+      actor: requireUser(req)
+    });
+
+    res.status(201).json(ok(result));
+  },
+
   roomFunding: async (req: Request, res: Response) => {
     const overview = await manualFundingService.getRoomFunding(requiredParam(req.params.id, "id"), requireUser(req));
     res.json(ok(overview));

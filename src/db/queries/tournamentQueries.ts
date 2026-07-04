@@ -408,6 +408,27 @@ export const tournamentQueries = {
     return result.rows[0] ?? null;
   },
 
+  findEntryForUserForUpdate: async (
+    tournamentId: string,
+    userId: string,
+    db: Queryable
+  ): Promise<TournamentEntry | null> => {
+    const result = await db.query<TournamentEntry>(
+      `SELECT te.*
+       FROM tournament_entries te
+       INNER JOIN tournament_entry_members tem ON tem.entry_id = te.id
+       WHERE te.tournament_id = $1
+         AND tem.user_id = $2
+         AND te.status NOT IN ('withdrawn', 'disqualified', 'refunded')
+         AND tem.status = 'active'
+       LIMIT 1
+       FOR UPDATE OF te`,
+      [tournamentId, userId]
+    );
+
+    return result.rows[0] ?? null;
+  },
+
   countActiveEntries: async (tournamentId: string, db: Queryable = dbPool): Promise<number> => {
     const result = await db.query<{ count: string }>(
       `SELECT COUNT(*) AS count
@@ -418,6 +439,28 @@ export const tournamentQueries = {
     );
 
     return Number.parseInt(result.rows[0]?.count ?? "0", 10);
+  },
+
+  listApprovedBalanceFundedEntriesForUpdate: async (
+    tournamentId: string,
+    db: Queryable
+  ): Promise<TournamentEntry[]> => {
+    const result = await db.query<TournamentEntry>(
+      `SELECT te.*
+       FROM tournament_entries te
+       INNER JOIN wallet_holds wh
+         ON wh.source_type = 'tournament'
+        AND wh.source_id = te.id
+        AND wh.status = 'active'
+       WHERE te.tournament_id = $1
+         AND te.funding_status = 'approved'
+         AND te.status NOT IN ('withdrawn', 'disqualified', 'refunded')
+       ORDER BY te.created_at ASC
+       FOR UPDATE OF te`,
+      [tournamentId]
+    );
+
+    return result.rows;
   },
 
   createEntry: async (

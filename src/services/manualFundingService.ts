@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { dbPool } from "../config/db.js";
 import { fundingQueries } from "../db/queries/fundingQueries.js";
 import { appUserQueries } from "../db/queries/appUserQueries.js";
 import { matchRoomQueries } from "../db/queries/matchRoomQueries.js";
 import { profileQueries } from "../db/queries/profileQueries.js";
+import { walletQueries } from "../db/queries/walletQueries.js";
 import type { Queryable } from "../db/dbTypes.js";
 import type {
   ManualFundingSubmission,
@@ -17,6 +19,7 @@ import { realtimeEventService } from "./realtimeEventService.js";
 import { ledgerService } from "./ledgerService.js";
 import { securityEventService } from "./securityEventService.js";
 import { assertManualCollectionAccount } from "./manualCollectionAccount.js";
+import { walletService } from "./walletService.js";
 
 const operatorRoles = new Set(["support", "moderator", "admin", "owner"]);
 
@@ -44,6 +47,11 @@ type ReviewFundingInput = {
   actor: AuthenticatedUser;
   decision: "approve" | "reject";
   note?: string;
+};
+
+type PayWithBalanceInput = {
+  matchRoomId: string;
+  actor: AuthenticatedUser;
 };
 
 function isOperator(actor: AuthenticatedUser) {
@@ -253,6 +261,176 @@ export const manualFundingService = {
       });
 
       return submission;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  },
+
+  payWithBalance: async (input: PayWithBalanceInput) => {
+    const client = await dbPool.connect();
+    try {
+      await client.query("BEGIN");
+      await appUserQueries.upsert(
+        {
+          id: input.actor.id,
+          email: input.actor.email,
+          role: input.actor.role,
+          status: input.actor.status
+        },
+        client
+      );
+
+      const room = await matchRoomQueries.findByIdForUpdate(input.matchRoomId, client);
+      if (!room) throw new AppError("Match room was not found.", 404, "MATCH_ROOM_NOT_FOUND");
+      assertFundingRoomStatus(room.status);
+
+      const participant = await matchRoomQueries.findParticipant(room.id, input.actor.id, client);
+      if (!participant || participant.participant_status !== "joined") {
+        throw new AppError("Only joined room participants can pay for this room.", 403, "FUNDING_PARTICIPANT_REQUIRED");
+      }
+
+      if (participant.funding_status === "approved") {
+        throw new AppError("This participant's funding is already approved.", 409, "FUNDING_ALREADY_APPROVED");
+      }
+
+      if (participant.funding_status === "submitted") {
+        throw new AppError("Your manual transfer proof is already under review.", 409, "FUNDING_ALREADY_SUBMITTED");
+      }
+
+      if (room.entry_amount_minor <= 0) {
+        throw new AppError("This room does not require a balance payment.", 409, "ROOM_BALANCE_PAYMENT_NOT_REQUIRED");
+      }
+
+      const account = await walletQueries.findOrCreateAccountForUpdate(input.actor.id, room.currency, client);
+      if (account.status !== "active") {
+        throw new AppError("Your wallet is not active right now.", 409, "WALLET_NOT_ACTIVE");
+      }
+      if (account.available_balance_minor < room.entry_amount_minor) {
+        throw new AppError("Your Skillsroom Balance is not enough for this room entry.", 409, "WALLET_INSUFFICIENT_BALANCE", {
+          available_balance_minor: account.available_balance_minor,
+          required_amount_minor: room.entry_amount_minor
+        });
+      }
+
+      const transactionId = randomUUID();
+      await walletService.appendWalletTransaction(
+        {
+          account,
+          deltas: [
+            { bucket: "available", direction: "debit", amountMinor: room.entry_amount_minor },
+            { bucket: "locked", direction: "credit", amountMinor: room.entry_amount_minor }
+          ],
+          entryType: "match_hold_created",
+          sourceType: "match_room",
+          sourceId: room.id,
+          transactionId,
+          createdByUserId: input.actor.id,
+          metadata: {
+            participant_id: participant.id,
+            room_code: room.room_code,
+            funding_source: "skillsroom_balance"
+          }
+        },
+        client
+      );
+
+      const hold = await walletQueries.createHold(
+        {
+          walletAccountId: account.id,
+          userId: input.actor.id,
+          currency: room.currency,
+          amountMinor: room.entry_amount_minor,
+          sourceType: "match_room",
+          sourceId: room.id,
+          reason: "match_entry_funding",
+          createdLedgerTransactionId: transactionId,
+          metadata: {
+            participant_id: participant.id,
+            room_code: room.room_code,
+            funding_source: "skillsroom_balance"
+          }
+        },
+        client
+      );
+
+      await fundingQueries.updateParticipantFundingStatus(participant.id, "approved", client);
+      await ledgerService.appendBalancedTransaction(
+        [
+          {
+            matchRoomId: room.id,
+            participantId: participant.id,
+            userId: input.actor.id,
+            entryType: "manual_funding_approved",
+            direction: "debit",
+            accountType: "platform_cash",
+            currency: room.currency,
+            amountMinor: room.entry_amount_minor,
+            sourceType: "wallet_hold",
+            sourceId: hold.id,
+            createdByUserId: input.actor.id,
+            metadata: { funding_source: "skillsroom_balance", wallet_hold_id: hold.id }
+          },
+          {
+            matchRoomId: room.id,
+            participantId: participant.id,
+            userId: input.actor.id,
+            entryType: "manual_funding_approved",
+            direction: "credit",
+            accountType: "match_escrow",
+            currency: room.currency,
+            amountMinor: room.entry_amount_minor,
+            sourceType: "wallet_hold",
+            sourceId: hold.id,
+            createdByUserId: input.actor.id,
+            metadata: { funding_source: "skillsroom_balance", wallet_hold_id: hold.id }
+          }
+        ],
+        client
+      );
+
+      const approvedCount = await fundingQueries.countParticipantsByFundingStatus(room.id, "approved", client);
+      let updatedRoom = room;
+      if (approvedCount >= room.max_participants) {
+        updatedRoom = await transitionRoomIfNeeded(room, "funded", input.actor.id, "balance_funding_approved", {
+          participant_id: participant.id,
+          wallet_hold_id: hold.id
+        }, client);
+      } else if (room.status === "awaiting_funding") {
+        updatedRoom = await transitionRoomIfNeeded(room, "funding_review", input.actor.id, "balance_funding_locked", {
+          participant_id: participant.id,
+          wallet_hold_id: hold.id
+        }, client);
+      }
+
+      await realtimeEventService.emitMatchRoomEvent(
+        room.id,
+        {
+          eventType: "match.funding.approved",
+          entityType: "wallet_hold",
+          entityId: hold.id,
+          actorUserId: input.actor.id,
+          payload: {
+            participant_id: participant.id,
+            amount_minor: room.entry_amount_minor,
+            status: "approved",
+            funding_source: "skillsroom_balance"
+          }
+        },
+        client
+      );
+
+      await client.query("COMMIT");
+      await securityEventService.record({
+        event: "wallet.match_funding.locked",
+        actor: input.actor,
+        message: "Room entry funded from Skillsroom Balance.",
+        metadata: { match_room_id: room.id, participant_id: participant.id, wallet_hold_id: hold.id }
+      });
+
+      return { room: updatedRoom, participant: { ...participant, funding_status: "approved" as const }, hold };
     } catch (error) {
       await client.query("ROLLBACK");
       throw error;

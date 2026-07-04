@@ -44,8 +44,8 @@ export const appUserQueries = {
                ELSE NULL
              END,
              display_name = COALESCE(EXCLUDED.display_name, app_users.display_name),
-             role = EXCLUDED.role,
-             status = EXCLUDED.status,
+             role = CASE WHEN $8::boolean THEN EXCLUDED.role ELSE app_users.role END,
+             status = CASE WHEN $9::boolean THEN EXCLUDED.status ELSE app_users.status END,
              updated_at = NOW()
        RETURNING *`,
       [
@@ -55,7 +55,9 @@ export const appUserQueries = {
         emailVerifiedAt,
         input.displayName ?? null,
         input.role ?? "player",
-        input.status ?? "active"
+        input.status ?? "active",
+        input.role !== undefined,
+        input.status !== undefined
       ]
     );
 

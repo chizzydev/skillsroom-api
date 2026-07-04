@@ -2,7 +2,7 @@ import { Router } from "express";
 import { fundingController } from "../controllers/fundingController.js";
 import { requireAuth } from "../middleware/requireAuth.js";
 import { requireAdminStepUp } from "../middleware/requireAdminStepUp.js";
-import { requireRole } from "../middleware/requireRole.js";
+import { requireAnyRole } from "../middleware/requireRole.js";
 import { validateRequest } from "../middleware/validateRequest.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import {
@@ -16,7 +16,7 @@ export const adminFundingRouter = Router();
 adminFundingRouter.get(
   "/submissions",
   requireAuth,
-  requireRole("support"),
+  requireAnyRole(["admin", "owner"]),
   validateRequest({ query: listFundingSubmissionsQuerySchema }),
   asyncHandler(fundingController.queue)
 );
@@ -24,7 +24,7 @@ adminFundingRouter.get(
 adminFundingRouter.post(
   "/submissions/:id/review",
   requireAuth,
-  requireRole("support"),
+  requireAnyRole(["admin", "owner"]),
   requireAdminStepUp,
   validateRequest({ params: fundingSubmissionParamsSchema, body: reviewFundingSubmissionSchema }),
   asyncHandler(fundingController.review)

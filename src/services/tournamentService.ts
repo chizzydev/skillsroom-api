@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { dbPool } from "../config/db.js";
 import { appUserQueries, type AppUserRow } from "../db/queries/appUserQueries.js";
 import { communityClanQueries } from "../db/queries/communityClanQueries.js";
@@ -8,6 +8,7 @@ import { gameQueries } from "../db/queries/gameQueries.js";
 import { matchRoomQueries } from "../db/queries/matchRoomQueries.js";
 import { profileQueries } from "../db/queries/profileQueries.js";
 import { resultQueries } from "../db/queries/resultQueries.js";
+import { walletQueries } from "../db/queries/walletQueries.js";
 import {
   tournamentQueries,
   type TournamentMatchLinkCandidate,
@@ -59,6 +60,7 @@ import { scheduleNotificationEmails } from "./emailNotificationService.js";
 import { realtimeEventService } from "./realtimeEventService.js";
 import { securityEventService } from "./securityEventService.js";
 import { assertManualCollectionAccount } from "./manualCollectionAccount.js";
+import { walletService } from "./walletService.js";
 
 const cumulativeTournamentFormats = new Set<TournamentFormat>(["free_for_all", "leaderboard", "race", "time_trial", "grand_prix"]);
 
@@ -148,6 +150,11 @@ type SubmitContributionInput = {
   payoutNote?: string;
   notes?: string;
   metadata?: JsonRecord;
+};
+
+type PayTournamentEntryWithBalanceInput = {
+  tournamentId: string;
+  actor: AuthenticatedUser;
 };
 
 type ReviewContributionInput = {
@@ -5193,6 +5200,168 @@ export const tournamentService = {
     }
   },
 
+  payEntryWithBalance: async (input: PayTournamentEntryWithBalanceInput): Promise<{ entry: TournamentEntry }> => {
+    const client = await dbPool.connect();
+    try {
+      await client.query("BEGIN");
+      const actorUser = await appUserQueries.upsert(
+        { id: input.actor.id, email: input.actor.email, role: input.actor.role, status: input.actor.status },
+        client
+      );
+
+      const tournament = await tournamentQueries.findByIdForUpdate(input.tournamentId, client);
+      if (!tournament) throw new AppError("Tournament was not found.", 404, "TOURNAMENT_NOT_FOUND");
+      await assertTournamentActorCanCompete({
+        actor: input.actor,
+        user: actorUser,
+        action: "fund_entry",
+        tournamentId: tournament.id
+      });
+
+      if (tournament.fee_mode === "free" || tournament.fee_mode === "sponsored" || tournament.entry_fee_amount_minor <= 0) {
+        throw new AppError("This tournament does not require participant entry funding.", 409, "TOURNAMENT_ENTRY_FUNDING_NOT_REQUIRED");
+      }
+
+      const entry = await tournamentQueries.findEntryForUserForUpdate(tournament.id, input.actor.id, client);
+      if (!entry) throw new AppError("Register before paying this tournament entry from balance.", 409, "TOURNAMENT_ENTRY_REQUIRED");
+      if (entry.funding_status === "approved") {
+        throw new AppError("This tournament entry is already funded.", 409, "TOURNAMENT_ENTRY_FUNDING_ALREADY_APPROVED");
+      }
+      if (entry.funding_status === "submitted") {
+        throw new AppError("This entry already has manual funding under review.", 409, "TOURNAMENT_ENTRY_FUNDING_ALREADY_SUBMITTED");
+      }
+
+      const existingContribution = await tournamentQueries.findActiveEntryContributionForUpdate(
+        { tournamentId: tournament.id, entryId: entry.id },
+        client
+      );
+      if (existingContribution) {
+        throw new AppError(
+          "This entry already has tournament funding submitted or approved.",
+          409,
+          "TOURNAMENT_ENTRY_FUNDING_DUPLICATE",
+          { contribution_id: existingContribution.id, status: existingContribution.status }
+        );
+      }
+
+      const account = await walletQueries.findOrCreateAccountForUpdate(input.actor.id, tournament.currency, client);
+      if (account.status !== "active") {
+        throw new AppError("Your wallet is not active right now.", 409, "WALLET_NOT_ACTIVE");
+      }
+      if (account.available_balance_minor < tournament.entry_fee_amount_minor) {
+        throw new AppError("Your Skillsroom Balance is not enough for this tournament entry.", 409, "WALLET_INSUFFICIENT_BALANCE", {
+          available_balance_minor: account.available_balance_minor,
+          required_amount_minor: tournament.entry_fee_amount_minor
+        });
+      }
+
+      const existingHold = await walletQueries.findActiveHoldForUpdate(account.id, "tournament", entry.id, client);
+      if (existingHold) {
+        throw new AppError("This tournament entry already has balance locked.", 409, "TOURNAMENT_ENTRY_BALANCE_HOLD_EXISTS", {
+          wallet_hold_id: existingHold.id
+        });
+      }
+
+      const transactionId = randomUUID();
+      await walletService.appendWalletTransaction(
+        {
+          account,
+          deltas: [
+            { bucket: "available", direction: "debit", amountMinor: tournament.entry_fee_amount_minor },
+            { bucket: "locked", direction: "credit", amountMinor: tournament.entry_fee_amount_minor }
+          ],
+          entryType: "tournament_hold_created",
+          sourceType: "tournament",
+          sourceId: entry.id,
+          transactionId,
+          createdByUserId: input.actor.id,
+          metadata: {
+            tournament_id: tournament.id,
+            entry_id: entry.id,
+            funding_source: "skillsroom_balance"
+          }
+        },
+        client
+      );
+
+      const hold = await walletQueries.createHold(
+        {
+          walletAccountId: account.id,
+          userId: input.actor.id,
+          currency: tournament.currency,
+          amountMinor: tournament.entry_fee_amount_minor,
+          sourceType: "tournament",
+          sourceId: entry.id,
+          reason: "tournament_entry_funding",
+          createdLedgerTransactionId: transactionId,
+          metadata: {
+            tournament_id: tournament.id,
+            entry_id: entry.id,
+            funding_source: "skillsroom_balance"
+          }
+        },
+        client
+      );
+
+      const contribution = await tournamentQueries.createPrizeContribution(
+        {
+          tournamentId: tournament.id,
+          source: "participant_entries",
+          contributorUserId: input.actor.id,
+          tournamentEntryId: entry.id,
+          currency: tournament.currency,
+          amountMinor: tournament.entry_fee_amount_minor,
+          externalReference: `WALLET-${hold.id}`,
+          notes: "Paid from Skillsroom Balance.",
+          metadata: { funding_source: "skillsroom_balance", wallet_hold_id: hold.id }
+        },
+        client
+      );
+      await tournamentQueries.updatePrizeContributionStatus(
+        {
+          id: contribution.id,
+          status: "approved",
+          reviewedByUserId: input.actor.id,
+          notes: "Approved automatically from locked Skillsroom Balance."
+        },
+        client
+      );
+      const updatedEntry = await tournamentQueries.updateEntryFundingStatus(entry.id, "approved", client);
+
+      await realtimeEventService.emitTournamentEvent(
+        tournament.id,
+        {
+          eventType: "tournament.contribution.approved",
+          entityType: "tournament_prize_contribution",
+          entityId: contribution.id,
+          actorUserId: input.actor.id,
+          payload: {
+            status: "approved",
+            tournament_entry_id: entry.id,
+            amount_minor: tournament.entry_fee_amount_minor,
+            funding_source: "skillsroom_balance"
+          }
+        },
+        client
+      );
+
+      await client.query("COMMIT");
+      await securityEventService.record({
+        event: "wallet.tournament_entry.locked",
+        actor: input.actor,
+        message: "Tournament entry funded from Skillsroom Balance.",
+        metadata: { tournament_id: tournament.id, entry_id: entry.id, wallet_hold_id: hold.id, contribution_id: contribution.id }
+      });
+
+      return { entry: updatedEntry };
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  },
+
   submitContribution: async (input: SubmitContributionInput): Promise<{ contribution: TournamentPrizeContribution }> => {
     const client = await dbPool.connect();
     try {
@@ -6326,7 +6495,7 @@ export const tournamentService = {
         throw new AppError("No payable prize allocations were found for this tournament.", 409, "TOURNAMENT_NO_PAYABLE_ALLOCATIONS");
       }
 
-      const settlement = await tournamentQueries.createTournamentSettlement(
+      let settlement = await tournamentQueries.createTournamentSettlement(
         {
           tournamentId: tournament.id,
           currency: tournament.currency,
@@ -6381,8 +6550,8 @@ export const tournamentService = {
           {
             userId: payout.user_id,
             actorUserId: input.actor.id,
-            title: "Tournament payout queued",
-            body: `${tournament.title}: your prize payout has been queued for manual settlement.`,
+            title: "Tournament prize added",
+            body: `${tournament.title}: your prize has been added to your Skillsroom balance.`,
             tournamentId: tournament.id,
             tournamentTitle: tournament.title,
             notificationType: "tournament_payout_queued",
@@ -6392,7 +6561,8 @@ export const tournamentService = {
               prize_allocation_id: allocation.id,
               amount_minor: payout.amount_minor,
               currency: payout.currency,
-              instruction_status: payout.instruction_status
+              instruction_status: payout.instruction_status,
+              settled_to: "wallet_winnings"
             }
           },
           client
@@ -6446,14 +6616,137 @@ export const tournamentService = {
         client
       );
 
+      let walletCreditedMinor = 0;
+      for (let index = 0; index < payouts.length; index += 1) {
+        const payout = payouts[index]!;
+        const winningsLedgerEntries = await walletService.creditWinnings(
+          {
+            userId: payout.user_id,
+            amountMinor: payout.amount_minor,
+            currency: payout.currency,
+            sourceType: "tournament_settlement",
+            sourceId: settlement.id,
+            actorUserId: input.actor.id,
+            metadata: {
+              tournament_id: tournament.id,
+              tournament_payout_id: payout.id,
+              prize_allocation_id: payout.prize_allocation_id,
+              entry_id: payout.entry_id,
+              settled_to: "wallet_winnings"
+            }
+          },
+          client
+        );
+        const winningsTransactionId = winningsLedgerEntries[0]?.transaction_id;
+
+        await ledgerService.appendBalancedTransaction(
+          [
+            {
+              matchRoomId: null,
+              participantId: null,
+              userId: payout.user_id,
+              entryType: "manual_payout_completed",
+              direction: "debit",
+              accountType: "player_receivable",
+              currency: payout.currency,
+              amountMinor: payout.amount_minor,
+              sourceType: "tournament_payout",
+              sourceId: payout.id,
+              createdByUserId: input.actor.id,
+              metadata: {
+                wallet_ledger_transaction_id: winningsTransactionId,
+                settled_to: "wallet_winnings"
+              }
+            },
+            {
+              matchRoomId: null,
+              participantId: null,
+              userId: payout.user_id,
+              entryType: "manual_payout_completed",
+              direction: "credit",
+              accountType: "platform_cash",
+              currency: payout.currency,
+              amountMinor: payout.amount_minor,
+              sourceType: "tournament_payout",
+              sourceId: payout.id,
+              createdByUserId: input.actor.id,
+              metadata: {
+                wallet_ledger_transaction_id: winningsTransactionId,
+                settled_to: "wallet_winnings"
+              }
+            }
+          ],
+          client
+        );
+
+        const completedPayout = await tournamentQueries.updateTournamentPayoutStatus(
+          payout.id,
+          "completed",
+          input.actor.id,
+          winningsTransactionId ? `WALLET-${winningsTransactionId}` : "WALLET-WINNINGS",
+          winningsTransactionId ? `wallet://winnings/${winningsTransactionId}` : "wallet://winnings",
+          client
+        );
+        payouts[index] = completedPayout;
+        walletCreditedMinor += completedPayout.amount_minor;
+
+        if (payout.prize_allocation_id) {
+          await tournamentQueries.updatePrizeAllocationStatus(
+            {
+              id: payout.prize_allocation_id,
+              status: "paid",
+              actorUserId: input.actor.id,
+              externalReference: winningsTransactionId ? `WALLET-${winningsTransactionId}` : "WALLET-WINNINGS",
+              metadata: {
+                tournament_payout_id: payout.id,
+                wallet_ledger_transaction_id: winningsTransactionId,
+                settled_to: "wallet_winnings"
+              }
+            },
+            client
+          );
+        }
+      }
+
+      settlement = await tournamentQueries.updateTournamentSettlementStatus(
+        settlement.id,
+        "completed",
+        input.actor.id,
+        client
+      );
+      if (tournament.status !== "completed") {
+        await tournamentQueries.updateStatus(tournament.id, "completed", client);
+        await tournamentQueries.createStateEvent(
+          {
+            tournamentId: tournament.id,
+            fromStatus: tournament.status,
+            toStatus: "completed",
+            actorUserId: input.actor.id,
+            reason: "tournament_winnings_credited_to_wallet",
+            metadata: {
+              settlement_id: settlement.id,
+              payout_count: payouts.length,
+              wallet_credited_minor: walletCreditedMinor
+            }
+          },
+          client
+        );
+      }
+
       await tournamentQueries.createStateEvent(
         {
           tournamentId: tournament.id,
           fromStatus: tournament.status,
-          toStatus: tournament.status,
+          toStatus: settlement.status === "completed" ? "completed" : tournament.status,
           actorUserId: input.actor.id,
           reason: "tournament_settlement_reserved",
-          metadata: { settlement_id: settlement.id, payout_count: payouts.length, commission_minor: commissionMinor }
+          metadata: {
+            settlement_id: settlement.id,
+            payout_count: payouts.length,
+            commission_minor: commissionMinor,
+            wallet_credited_minor: walletCreditedMinor,
+            settled_to: "wallet_winnings"
+          }
         },
         client
       );
@@ -6467,7 +6760,9 @@ export const tournamentService = {
         payload: {
           payout_count: payouts.length,
           commission_minor: commissionMinor,
-          payout_pool_minor: payoutPoolMinor
+          payout_pool_minor: payoutPoolMinor,
+          wallet_credited_minor: walletCreditedMinor,
+          settled_to: "wallet_winnings"
         }
       });
       await realtimeEventService.emitForOperators({
@@ -6476,14 +6771,24 @@ export const tournamentService = {
         entityId: settlement.id,
         tournamentId: tournament.id,
         actorUserId: input.actor.id,
-        payload: { payout_count: payouts.length, payout_pool_minor: payoutPoolMinor }
+        payload: {
+          payout_count: payouts.length,
+          payout_pool_minor: payoutPoolMinor,
+          wallet_credited_minor: walletCreditedMinor,
+          settled_to: "wallet_winnings"
+        }
       });
       scheduleNotificationEmails(emailNotifications);
       await securityEventService.record({
         event: "tournament.settlement_reserved",
         actor: input.actor,
         message: "Tournament settlement reserved.",
-        metadata: { tournament_id: tournament.id, settlement_id: settlement.id, payout_count: payouts.length }
+        metadata: {
+          tournament_id: tournament.id,
+          settlement_id: settlement.id,
+          payout_count: payouts.length,
+          wallet_credited_minor: walletCreditedMinor
+        }
       });
       return { settlement, payouts };
     } catch (error) {
@@ -6505,11 +6810,63 @@ export const tournamentService = {
       const tournament = await tournamentQueries.findByIdForUpdate(input.tournamentId, client);
       if (!tournament) throw new AppError("Tournament was not found.", 404, "TOURNAMENT_NOT_FOUND");
       const contributions = (await tournamentQueries.listApprovedPrizeContributionsForUpdate(tournament.id, client))
-        .filter((contribution) => contribution.source === "participant_entries" && contribution.contributor_user_id);
-      if (!contributions.length) {
+        .filter((contribution) => contribution.source === "participant_entries" && contribution.contributor_user_id)
+        .filter((contribution) => contribution.metadata?.funding_source !== "skillsroom_balance");
+      const balanceEntries = await tournamentQueries.listApprovedBalanceFundedEntriesForUpdate(tournament.id, client);
+      if (!contributions.length && !balanceEntries.length) {
         throw new AppError("No approved participant entry contributions are available to refund.", 409, "TOURNAMENT_NO_REFUNDABLE_ENTRIES");
       }
       const refunds: TournamentRefund[] = [];
+      let balanceRefundMinor = 0;
+      let balanceRefundCount = 0;
+      for (const entry of balanceEntries) {
+        const account = await walletQueries.findOrCreateAccountForUpdate(entry.captain_user_id, tournament.currency, client);
+        const hold = await walletQueries.findActiveHoldForUpdate(account.id, "tournament", entry.id, client);
+        if (!hold) continue;
+        const releaseTransactionId = randomUUID();
+        await walletService.appendWalletTransaction(
+          {
+            account,
+            deltas: [
+              { bucket: "locked", direction: "debit", amountMinor: hold.amount_minor },
+              { bucket: "available", direction: "credit", amountMinor: hold.amount_minor }
+            ],
+            entryType: "tournament_hold_released",
+            sourceType: "tournament",
+            sourceId: entry.id,
+            transactionId: releaseTransactionId,
+            createdByUserId: input.actor.id,
+            metadata: { tournament_id: tournament.id, entry_id: entry.id, reason: input.reason }
+          },
+          client
+        );
+        await walletQueries.updateHoldStatus(
+          { holdId: hold.id, status: "released", ledgerTransactionId: releaseTransactionId },
+          client
+        );
+        await tournamentQueries.updateEntryFundingStatus(entry.id, "refunded", client);
+        balanceRefundMinor += hold.amount_minor;
+        balanceRefundCount += 1;
+        emailNotifications.push(await createTournamentNotification(
+          {
+            userId: entry.captain_user_id,
+            actorUserId: input.actor.id,
+            title: "Tournament entry returned to balance",
+            body: `${tournament.title}: your entry fee has been returned to your Skillsroom Balance.`,
+            tournamentId: tournament.id,
+            tournamentTitle: tournament.title,
+            notificationType: "tournament_wallet_refund",
+            metadata: {
+              entry_id: entry.id,
+              wallet_hold_id: hold.id,
+              amount_minor: hold.amount_minor,
+              currency: hold.currency,
+              reason: input.reason
+            }
+          },
+          client
+        ));
+      }
       for (const contribution of contributions) {
         const contributionSnapshot = snapshotTournamentContributionInstructions(contribution);
         const instructionSnapshot =
@@ -6567,37 +6924,39 @@ export const tournamentService = {
         ));
       }
       const totalRefundMinor = refunds.reduce((total, refund) => total + refund.amount_minor, 0);
-      await ledgerService.appendBalancedTransaction(
-        [
-          {
-            matchRoomId: null,
-            participantId: null,
-            userId: null,
-            entryType: "refund_reserved",
-            direction: "debit",
-            accountType: "platform_cash",
-            currency: tournament.currency,
-            amountMinor: totalRefundMinor,
-            sourceType: "tournament",
-            sourceId: tournament.id,
-            createdByUserId: input.actor.id
-          },
-          ...refunds.map((refund) => ({
-            matchRoomId: null,
-            participantId: null,
-            userId: refund.user_id,
-            entryType: "refund_reserved" as const,
-            direction: "credit" as const,
-            accountType: "refund_liability" as const,
-            currency: refund.currency,
-            amountMinor: refund.amount_minor,
-            sourceType: "tournament_refund",
-            sourceId: refund.id,
-            createdByUserId: input.actor.id
-          }))
-        ],
-        client
-      );
+      if (refunds.length > 0) {
+        await ledgerService.appendBalancedTransaction(
+          [
+            {
+              matchRoomId: null,
+              participantId: null,
+              userId: null,
+              entryType: "refund_reserved",
+              direction: "debit",
+              accountType: "platform_cash",
+              currency: tournament.currency,
+              amountMinor: totalRefundMinor,
+              sourceType: "tournament",
+              sourceId: tournament.id,
+              createdByUserId: input.actor.id
+            },
+            ...refunds.map((refund) => ({
+              matchRoomId: null,
+              participantId: null,
+              userId: refund.user_id,
+              entryType: "refund_reserved" as const,
+              direction: "credit" as const,
+              accountType: "refund_liability" as const,
+              currency: refund.currency,
+              amountMinor: refund.amount_minor,
+              sourceType: "tournament_refund",
+              sourceId: refund.id,
+              createdByUserId: input.actor.id
+            }))
+          ],
+          client
+        );
+      }
       await tournamentQueries.createStateEvent(
         {
           tournamentId: tournament.id,
@@ -6605,7 +6964,12 @@ export const tournamentService = {
           toStatus: tournament.status,
           actorUserId: input.actor.id,
           reason: "tournament_refunds_reserved",
-          metadata: { refund_count: refunds.length, refund_minor: totalRefundMinor }
+          metadata: {
+            refund_count: refunds.length,
+            refund_minor: totalRefundMinor,
+            balance_refund_count: balanceRefundCount,
+            balance_refund_minor: balanceRefundMinor
+          }
         },
         client
       );
@@ -6615,7 +6979,12 @@ export const tournamentService = {
         entityType: "tournament",
         entityId: tournament.id,
         actorUserId: input.actor.id,
-        payload: { refund_count: refunds.length, refund_minor_total: totalRefundMinor }
+        payload: {
+          refund_count: refunds.length,
+          refund_minor_total: totalRefundMinor,
+          balance_refund_count: balanceRefundCount,
+          balance_refund_minor_total: balanceRefundMinor
+        }
       });
       await realtimeEventService.emitForOperators({
         eventType: "admin.queue.tournament_refunds.changed",
@@ -6623,14 +6992,24 @@ export const tournamentService = {
         entityId: tournament.id,
         tournamentId: tournament.id,
         actorUserId: input.actor.id,
-        payload: { refund_count: refunds.length, refund_minor_total: totalRefundMinor }
+        payload: {
+          refund_count: refunds.length,
+          refund_minor_total: totalRefundMinor,
+          balance_refund_count: balanceRefundCount,
+          balance_refund_minor_total: balanceRefundMinor
+        }
       });
       scheduleNotificationEmails(emailNotifications);
       await securityEventService.record({
         event: "tournament.refunds_reserved",
         actor: input.actor,
         message: "Tournament refunds reserved.",
-        metadata: { tournament_id: tournament.id, refund_count: refunds.length }
+        metadata: {
+          tournament_id: tournament.id,
+          refund_count: refunds.length,
+          balance_refund_count: balanceRefundCount,
+          balance_refund_minor: balanceRefundMinor
+        }
       });
       return { refunds };
     } catch (error) {
@@ -7360,6 +7739,7 @@ export const tournamentService = {
 
   transition: async (input: TransitionTournamentInput) => {
     const client = await dbPool.connect();
+    const emailNotifications: UserNotification[] = [];
     try {
       await client.query("BEGIN");
       await appUserQueries.upsert(
@@ -7377,6 +7757,60 @@ export const tournamentService = {
 
       assertTournamentTransition(tournament.status, input.toStatus);
       const updated = await tournamentQueries.updateStatus(tournament.id, input.toStatus, client);
+      let balanceRefundMinor = 0;
+      let balanceRefundCount = 0;
+      if (["cancelled", "voided"].includes(input.toStatus)) {
+        const balanceEntries = await tournamentQueries.listApprovedBalanceFundedEntriesForUpdate(tournament.id, client);
+        for (const entry of balanceEntries) {
+          const account = await walletQueries.findOrCreateAccountForUpdate(entry.captain_user_id, tournament.currency, client);
+          const hold = await walletQueries.findActiveHoldForUpdate(account.id, "tournament", entry.id, client);
+          if (!hold) continue;
+          const releaseTransactionId = randomUUID();
+          await walletService.appendWalletTransaction(
+            {
+              account,
+              deltas: [
+                { bucket: "locked", direction: "debit", amountMinor: hold.amount_minor },
+                { bucket: "available", direction: "credit", amountMinor: hold.amount_minor }
+              ],
+              entryType: "tournament_hold_released",
+              sourceType: "tournament",
+              sourceId: entry.id,
+              transactionId: releaseTransactionId,
+              createdByUserId: input.actor.id,
+              metadata: { tournament_id: tournament.id, entry_id: entry.id, reason: input.reason, transition_to: input.toStatus }
+            },
+            client
+          );
+          await walletQueries.updateHoldStatus(
+            { holdId: hold.id, status: "released", ledgerTransactionId: releaseTransactionId },
+            client
+          );
+          await tournamentQueries.updateEntryFundingStatus(entry.id, "refunded", client);
+          balanceRefundMinor += hold.amount_minor;
+          balanceRefundCount += 1;
+          emailNotifications.push(await createTournamentNotification(
+            {
+              userId: entry.captain_user_id,
+              actorUserId: input.actor.id,
+              title: "Tournament entry returned to balance",
+              body: `${tournament.title}: your entry fee has been returned to your Skillsroom Balance.`,
+              tournamentId: tournament.id,
+              tournamentTitle: tournament.title,
+              notificationType: "tournament_wallet_refund",
+              metadata: {
+                entry_id: entry.id,
+                wallet_hold_id: hold.id,
+                amount_minor: hold.amount_minor,
+                currency: hold.currency,
+                reason: input.reason,
+                transition_to: input.toStatus
+              }
+            },
+            client
+          ));
+        }
+      }
       await tournamentQueries.createStateEvent(
         {
           tournamentId: tournament.id,
@@ -7384,12 +7818,17 @@ export const tournamentService = {
           toStatus: input.toStatus,
           actorUserId: input.actor.id,
           reason: input.reason,
-          metadata: input.metadata
+          metadata: {
+            ...input.metadata,
+            balance_refund_count: balanceRefundCount,
+            balance_refund_minor: balanceRefundMinor
+          }
         },
         client
       );
 
       await client.query("COMMIT");
+      scheduleNotificationEmails(emailNotifications);
       await realtimeEventService.emitTournamentEvent(tournament.id, {
         eventType: "tournament.transitioned",
         entityType: "tournament",
@@ -7398,7 +7837,9 @@ export const tournamentService = {
         payload: {
           from_status: tournament.status,
           to_status: input.toStatus,
-          reason: input.reason
+          reason: input.reason,
+          balance_refund_count: balanceRefundCount,
+          balance_refund_minor: balanceRefundMinor
         }
       });
       await securityEventService.record({
@@ -7409,7 +7850,9 @@ export const tournamentService = {
           tournament_id: tournament.id,
           from_status: tournament.status,
           to_status: input.toStatus,
-          reason: input.reason
+          reason: input.reason,
+          balance_refund_count: balanceRefundCount,
+          balance_refund_minor: balanceRefundMinor
         }
       });
 

@@ -239,9 +239,61 @@ function parseYoutubeEmbedUrl(value: URL) {
   return null;
 }
 
-function resolveLivestreamUrls(provider: CommunityLivestreamProvider, streamUrl: string) {
+function firstPathSegment(value: URL) {
+  return value.pathname.split("/").filter(Boolean)[0] ?? null;
+}
+
+function allowedEmbedParent() {
+  const configured =
+    process.env.SKILLSROOM_PUBLIC_ORIGIN ||
+    process.env.WEB_APP_URL ||
+    process.env.FRONTEND_URL ||
+    process.env.APP_URL ||
+    "https://skillsroom.xyz";
+
+  try {
+    return new URL(configured).hostname;
+  } catch {
+    return "skillsroom.xyz";
+  }
+}
+
+function detectLivestreamProvider(value: URL): CommunityLivestreamProvider {
+  const host = value.hostname.toLowerCase();
+  if (host === "youtu.be" || host.endsWith("youtube.com")) return "youtube";
+  if (host.endsWith("twitch.tv")) return "twitch";
+  if (host.endsWith("tiktok.com")) return "tiktok";
+  if (host === "fb.watch" || host.endsWith("facebook.com")) return "facebook";
+  if (host.endsWith("kick.com")) return "kick";
+  return "generic";
+}
+
+function parseTwitchEmbedUrl(value: URL) {
+  const segments = value.pathname.split("/").filter(Boolean);
+  const parent = allowedEmbedParent();
+
+  if (segments[0] === "videos" && segments[1]) {
+    return `https://player.twitch.tv/?video=${encodeURIComponent(segments[1])}&parent=${encodeURIComponent(parent)}`;
+  }
+
+  const channel = firstPathSegment(value);
+  if (!channel || ["directory", "downloads", "jobs", "p", "settings", "team", "turbo", "videos"].includes(channel)) return null;
+  return `https://player.twitch.tv/?channel=${encodeURIComponent(channel)}&parent=${encodeURIComponent(parent)}`;
+}
+
+function parseTiktokEmbedUrl(value: URL) {
+  const segments = value.pathname.split("/").filter(Boolean);
+  const videoIndex = segments.findIndex((segment) => segment === "video");
+  const videoId = videoIndex >= 0 ? segments[videoIndex + 1] : null;
+  return videoId && /^\d+$/.test(videoId) ? `https://www.tiktok.com/embed/v2/${videoId}` : null;
+}
+
+function resolveLivestreamUrls(requestedProvider: CommunityLivestreamProvider | undefined, streamUrl: string) {
   const parsed = new URL(streamUrl);
   const host = parsed.hostname.toLowerCase();
+  if (parsed.protocol !== "https:") {
+    throw new AppError("Use a secure HTTPS livestream link.", 400, "COMMUNITY_LIVESTREAM_HTTPS_REQUIRED");
+  }
 
   const providerHosts: Record<Exclude<CommunityLivestreamProvider, "generic">, string[]> = {
     youtube: ["youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"],
@@ -251,16 +303,31 @@ function resolveLivestreamUrls(provider: CommunityLivestreamProvider, streamUrl:
     kick: ["kick.com", "www.kick.com"]
   };
 
-  if (provider !== "generic") {
-    const allowedHosts = providerHosts[provider];
-    if (!allowedHosts.some((item) => host === item || host.endsWith(`.${item}`))) {
-      throw new AppError("Livestream URL does not match the selected provider.", 400, "COMMUNITY_LIVESTREAM_PROVIDER_MISMATCH");
-    }
+  const detectedProvider = detectLivestreamProvider(parsed);
+  const provider = requestedProvider && requestedProvider !== "generic" ? requestedProvider : detectedProvider;
+
+  if (provider === "generic" || !["youtube", "twitch", "tiktok"].includes(provider)) {
+    throw new AppError("Paste a YouTube, Twitch, or TikTok livestream link.", 400, "COMMUNITY_LIVESTREAM_PROVIDER_UNSUPPORTED");
   }
 
+  const allowedHosts = providerHosts[provider as Exclude<CommunityLivestreamProvider, "generic">];
+  if (!allowedHosts.some((item) => host === item || host.endsWith(`.${item}`))) {
+    throw new AppError("That livestream link does not match its provider.", 400, "COMMUNITY_LIVESTREAM_PROVIDER_MISMATCH");
+  }
+
+  const embedUrl =
+    provider === "youtube"
+      ? parseYoutubeEmbedUrl(parsed)
+      : provider === "twitch"
+        ? parseTwitchEmbedUrl(parsed)
+        : provider === "tiktok"
+          ? parseTiktokEmbedUrl(parsed)
+          : null;
+
   return {
+    provider,
     streamUrl: parsed.toString(),
-    embedUrl: provider === "youtube" ? parseYoutubeEmbedUrl(parsed) : null
+    embedUrl
   };
 }
 
@@ -480,8 +547,10 @@ export const communityService = {
     targetType: CommunityLivestreamTargetType;
     tournamentId?: string;
     matchRoomId?: string;
-    provider: CommunityLivestreamProvider;
+    provider?: CommunityLivestreamProvider;
     visibility: CommunityLivestreamVisibility;
+    streamRole?: "official" | "player_a" | "player_b";
+    playbackStatus?: "live" | "offline" | "replay" | "unavailable";
     title: string;
     streamUrl: string;
     displayOrder?: number;
@@ -505,7 +574,7 @@ export const communityService = {
           targetType: input.targetType,
           tournamentId: input.tournamentId,
           matchRoomId: input.matchRoomId,
-          provider: input.provider,
+          provider: urls.provider,
           visibility: input.visibility,
           title: input.title,
           streamUrl: urls.streamUrl,
@@ -513,7 +582,11 @@ export const communityService = {
           displayOrder: input.displayOrder,
           isFeatured: input.isFeatured,
           createdByUserId: input.actor.id,
-          metadata: { created_by: input.actor.role }
+          metadata: {
+            created_by: input.actor.role,
+            stream_role: input.streamRole ?? "official",
+            playback_status: input.playbackStatus ?? "live"
+          }
         },
         client
       );
@@ -528,7 +601,7 @@ export const communityService = {
           target_type: input.targetType,
           tournament_id: input.tournamentId ?? null,
           match_room_id: input.matchRoomId ?? null,
-          provider: input.provider
+          provider: urls.provider
         }
       });
       return communityLivestreamQueries.findById(created.id);
@@ -544,8 +617,10 @@ export const communityService = {
     actor: AuthenticatedUser,
     livestreamId: string,
     input: {
-      provider: CommunityLivestreamProvider;
+      provider?: CommunityLivestreamProvider;
       visibility: CommunityLivestreamVisibility;
+      streamRole?: "official" | "player_a" | "player_b";
+      playbackStatus?: "live" | "offline" | "replay" | "unavailable";
       title: string;
       streamUrl: string;
       displayOrder?: number;
@@ -570,14 +645,19 @@ export const communityService = {
       await communityLivestreamQueries.update(
         livestreamId,
         {
-          provider: input.provider,
+          provider: urls.provider,
           visibility: input.visibility,
           title: input.title,
           streamUrl: urls.streamUrl,
           embedUrl: urls.embedUrl,
           displayOrder: input.displayOrder,
           isFeatured: input.isFeatured,
-          metadata: { ...livestream.metadata, updated_by: actor.role }
+          metadata: {
+            ...livestream.metadata,
+            stream_role: input.streamRole ?? metadataString(livestream.metadata, "stream_role") ?? "official",
+            playback_status: input.playbackStatus ?? metadataString(livestream.metadata, "playback_status") ?? "live",
+            updated_by: actor.role
+          }
         },
         client
       );

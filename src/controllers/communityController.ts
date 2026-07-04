@@ -530,6 +530,8 @@ export const communityController = {
       matchRoomId: req.body.match_room_id,
       provider: req.body.provider,
       visibility: req.body.visibility,
+      streamRole: req.body.stream_role,
+      playbackStatus: req.body.playback_status,
       title: req.body.title,
       streamUrl: req.body.stream_url,
       displayOrder: req.body.display_order,
@@ -542,6 +544,8 @@ export const communityController = {
     const livestream = await communityService.updateLivestream(requireUser(req), requiredParam(req.params.livestreamId, "livestreamId"), {
       provider: req.body.provider,
       visibility: req.body.visibility,
+      streamRole: req.body.stream_role,
+      playbackStatus: req.body.playback_status,
       title: req.body.title,
       streamUrl: req.body.stream_url,
       displayOrder: req.body.display_order,

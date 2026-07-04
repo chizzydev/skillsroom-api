@@ -320,14 +320,14 @@ const seedGames: SeedGame[] = [
     }
   },
   {
-    slug: "ea-sports-fc-25",
-    name: "EA SPORTS FC 25",
+    slug: "ea-sports-fc",
+    name: "EA SPORTS FC",
     platform: "pc_console",
     catalogOrder: 14,
     ruleset: {
-      slug: "ea-sports-fc-25-head-to-head-starter",
-      title: "EA SPORTS FC 25 Head-to-Head Starter",
-      summary: "Console and PC head-to-head starter flow with screenshot-backed score review.",
+      slug: "ea-sports-fc-head-to-head-starter",
+      title: "EA SPORTS FC Head-to-Head Starter",
+      summary: "Console and PC head-to-head starter flow for current EA SPORTS FC seasons with screenshot-backed score review.",
       rules: {
         match_mode: "head_to_head",
         room_type: "friendly_match",

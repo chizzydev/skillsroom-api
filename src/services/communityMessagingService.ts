@@ -110,6 +110,19 @@ function hashBody(value: string) {
   return createHash("sha256").update(value.toLowerCase()).digest("hex");
 }
 
+function messagePublicFields(message: ChatMessage): Omit<ChatMessage, "body_hash" | "metadata"> {
+  const copy: Partial<ChatMessage> = { ...message };
+  delete copy.body_hash;
+  delete copy.metadata;
+  return copy as Omit<ChatMessage, "body_hash" | "metadata">;
+}
+
+function withoutMetadata<T extends { metadata: unknown }>(row: T): Omit<T, "metadata"> {
+  const copy: Partial<T> = { ...row };
+  delete copy.metadata;
+  return copy as Omit<T, "metadata">;
+}
+
 function safeSenderLabel(message: Pick<ChatMessage, "sender_display_name" | "sender_username" | "sender_user_id" | "message_kind">) {
   if (message.message_kind === "system") return "Skillsroom";
   return message.sender_display_name || message.sender_username || "Skillsroom player";
@@ -134,7 +147,8 @@ function attachmentView(attachment: ChatAttachment): AttachmentView {
 }
 
 function messageView(message: ChatMessage, attachments: ChatAttachment[] = [], extras?: { bookmarked?: boolean; threadReplyCount?: number; poll?: ChatPoll | null }): MessageView {
-  const { body_hash: _bodyHash, metadata, ...rest } = message;
+  const rest = messagePublicFields(message);
+  const metadata = message.metadata;
   const deleted = message.status === "deleted";
   return {
     ...rest,
@@ -173,7 +187,7 @@ async function messageViews(messages: ChatMessage[], db: Queryable, viewerUserId
 }
 
 function presenceView(row: ChatPresence): PresenceView {
-  const { metadata: _metadata, ...rest } = row;
+  const rest = withoutMetadata(row);
   const now = Date.now();
   return {
     ...rest,
@@ -193,7 +207,7 @@ function presenceSummary(rows: ChatPresence[]) {
 }
 
 function dmRequestView(row: ChatDmRequest): DmRequestView {
-  const { metadata: _metadata, ...rest } = row;
+  const rest = withoutMetadata(row);
   return {
     ...rest,
     requester_label: row.requester_display_name || row.requester_username || "Skillsroom player",
@@ -216,7 +230,7 @@ async function recordChatSecurityEvent(input: Parameters<typeof securityEventSer
 }
 
 function userBlockView(row: ChatUserBlock): UserBlockView {
-  const { metadata: _metadata, ...rest } = row;
+  const rest = withoutMetadata(row);
   return {
     ...rest,
     blocker_label: row.blocker_display_name || row.blocker_username || "Skillsroom player",
@@ -225,7 +239,7 @@ function userBlockView(row: ChatUserBlock): UserBlockView {
 }
 
 function pinnedMessageView(row: ChatPinnedMessage): PinnedMessageView {
-  const { metadata: _metadata, ...rest } = row;
+  const rest = withoutMetadata(row);
   return {
     ...rest,
     sender_label: row.sender_display_name || row.sender_username || "Skillsroom"
@@ -535,34 +549,6 @@ async function ensureTargetChannel(
     },
     db
   );
-}
-
-async function hydrateMessages(messages: ChatMessage[], db: Queryable) {
-  if (!messages.length) return [];
-  const ids = messages.map((message) => message.id);
-  const result = await db.query<ChatMessage>(
-    `SELECT
-       msg.*,
-       CASE
-         WHEN au.status = 'active'
-           AND COALESCE(au.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
-         THEN pp.username
-         ELSE NULL
-       END AS sender_username,
-       CASE
-         WHEN au.status = 'active'
-           AND COALESCE(au.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
-         THEN COALESCE(pp.display_name, au.display_name)
-         ELSE NULL
-       END AS sender_display_name
-     FROM chat_messages msg
-     LEFT JOIN app_users au ON au.id = msg.sender_user_id
-     LEFT JOIN player_profiles pp ON pp.user_id = msg.sender_user_id
-     WHERE msg.id = ANY($1::uuid[])
-     ORDER BY msg.created_at ASC, msg.id ASC`,
-    [ids]
-  );
-  return result.rows;
 }
 
 async function resolveMentions(body: string, db: Queryable) {
@@ -1281,7 +1267,7 @@ export const communityMessagingService = {
         }
       }
 
-      let replyToMessageId: string | null = input.replyToMessageId ?? null;
+      const replyToMessageId: string | null = input.replyToMessageId ?? null;
       let threadRootMessageId: string | null = null;
       if (replyToMessageId) {
         const replyTo = await communityMessagingQueries.findMessageById(replyToMessageId, client);

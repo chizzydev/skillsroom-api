@@ -157,6 +157,15 @@ export const tournamentController = {
     res.status(201).json(ok(result));
   },
 
+  payEntryWithBalance: async (req: Request, res: Response) => {
+    const result = await tournamentService.payEntryWithBalance({
+      tournamentId: requiredParam(req.params.id, "id"),
+      actor: requireUser(req)
+    });
+
+    res.status(201).json(ok(result));
+  },
+
   contributionQueue: async (req: Request, res: Response) => {
     const contributions = await tournamentService.listContributionQueue(req.query.status as never);
     res.json(ok({ contributions }));

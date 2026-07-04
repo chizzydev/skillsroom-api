@@ -25,6 +25,7 @@ import { assertMatchTransition, listAllowedMatchTransitions } from "./matchState
 import { ledgerService } from "./ledgerService.js";
 import { realtimeEventService } from "./realtimeEventService.js";
 import { securityEventService } from "./securityEventService.js";
+import { walletService } from "./walletService.js";
 
 type ReserveSettlementInput = {
   matchRoomId: string;
@@ -291,7 +292,7 @@ async function reserveSettlementInTransaction(
   const payoutMinor = grossPoolMinor - commissionMinor;
   const payoutSnapshot = await resolveInstructionSnapshot(winner, client);
 
-  const settlement = await settlementQueries.createSettlement(
+  let settlement = await settlementQueries.createSettlement(
     {
       matchRoomId: input.room.id,
       resultClaimId: input.approvedClaim.id,
@@ -308,7 +309,7 @@ async function reserveSettlementInTransaction(
     client
   );
 
-  const payout = await settlementQueries.createPayout(
+  let payout = await settlementQueries.createPayout(
     {
       settlementId: settlement.id,
       matchRoomId: input.room.id,
@@ -373,6 +374,81 @@ async function reserveSettlementInTransaction(
     client
   );
 
+  const winningsLedgerEntries = await walletService.creditWinnings(
+    {
+      userId: winner.user_id,
+      amountMinor: payoutMinor,
+      currency: input.room.currency,
+      sourceType: "match_settlement",
+      sourceId: settlement.id,
+      actorUserId: input.actorUserId,
+      metadata: {
+        match_room_id: input.room.id,
+        result_claim_id: input.approvedClaim.id,
+        payout_id: payout.id,
+        gross_pool_minor: grossPoolMinor,
+        commission_minor: commissionMinor
+      }
+    },
+    client
+  );
+  const winningsTransactionId = winningsLedgerEntries[0]?.transaction_id;
+
+  await ledgerService.appendBalancedTransaction(
+    [
+      {
+        matchRoomId: input.room.id,
+        participantId: winner.id,
+        userId: winner.user_id,
+        entryType: "manual_payout_completed",
+        direction: "debit",
+        accountType: "player_receivable",
+        currency: input.room.currency,
+        amountMinor: payoutMinor,
+        sourceType: "match_payout",
+        sourceId: payout.id,
+        createdByUserId: input.actorUserId,
+        metadata: {
+          wallet_ledger_transaction_id: winningsTransactionId,
+          settled_to: "wallet_winnings"
+        }
+      },
+      {
+        matchRoomId: input.room.id,
+        participantId: winner.id,
+        userId: winner.user_id,
+        entryType: "manual_payout_completed",
+        direction: "credit",
+        accountType: "platform_cash",
+        currency: input.room.currency,
+        amountMinor: payoutMinor,
+        sourceType: "match_payout",
+        sourceId: payout.id,
+        createdByUserId: input.actorUserId,
+        metadata: {
+          wallet_ledger_transaction_id: winningsTransactionId,
+          settled_to: "wallet_winnings"
+        }
+      }
+    ],
+    client
+  );
+
+  payout = await settlementQueries.updatePayoutStatus(
+    payout.id,
+    "completed",
+    input.actorUserId,
+    winningsTransactionId ? `WALLET-${winningsTransactionId}` : "WALLET-WINNINGS",
+    winningsTransactionId ? `wallet://winnings/${winningsTransactionId}` : "wallet://winnings",
+    client
+  );
+  settlement = await settlementQueries.updateSettlementStatus(settlement.id, "completed", input.actorUserId, client);
+  await transitionRoomIfAllowed(input.room, "completed", input.actorUserId, "winner_credited_to_wallet", {
+    settlement_id: settlement.id,
+    payout_id: payout.id,
+    wallet_ledger_transaction_id: winningsTransactionId
+  }, client);
+
   await realtimeEventService.emitMatchRoomEvent(
     input.room.id,
     {
@@ -384,7 +460,8 @@ async function reserveSettlementInTransaction(
         payout_id: payout.id,
         payout_minor: payout.amount_minor,
         commission_minor: commissionMinor,
-        instruction_status: payout.instruction_status
+        instruction_status: payout.instruction_status,
+        settled_to: "wallet_winnings"
       }
     },
     client
@@ -399,7 +476,8 @@ async function reserveSettlementInTransaction(
       payload: {
         status: payout.status,
         amount_minor: payout.amount_minor,
-        instruction_status: payout.instruction_status
+        instruction_status: payout.instruction_status,
+        settled_to: "wallet_winnings"
       }
     },
     client
@@ -414,15 +492,15 @@ async function reserveSettlementInTransaction(
       roomTitle: input.room.title,
       notificationType: "match_payout_queued",
       title: "Winner payout queued",
-      body: payout.instruction_status === "ready"
-        ? `${input.room.title || input.room.room_code}: your winner payout has been queued for manual settlement.`
-        : `${input.room.title || input.room.room_code}: your winner payout is queued, but your payout instructions still need attention.`,
+      body: `${input.room.title || input.room.room_code}: your winnings have been added to your Skillsroom balance.`,
       metadata: {
         settlement_id: settlement.id,
         payout_id: payout.id,
         amount_minor: payout.amount_minor,
         currency: payout.currency,
-        instruction_status: payout.instruction_status
+        instruction_status: payout.instruction_status,
+        settled_to: "wallet_winnings",
+        wallet_ledger_transaction_id: winningsTransactionId
       }
     },
     client
