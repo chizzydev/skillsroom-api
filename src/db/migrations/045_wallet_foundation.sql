@@ -29,8 +29,6 @@ DO $$ BEGIN
     'tournament_hold_created',
     'tournament_hold_released',
     'tournament_hold_captured',
-    'match_winnings_credited',
-    'tournament_winnings_credited',
     'payout_requested',
     'payout_rejected_returned',
     'payout_paid',
