@@ -4,21 +4,37 @@ import { createMatchRoomSchema, joinMatchRoomSchema, transitionMatchRoomSchema }
 describe("matchRoomValidator", () => {
   it("accepts a valid closed-beta room request", () => {
     const parsed = createMatchRoomSchema.parse({
+      game_slug: "ea-sports-fc-mobile",
+      ruleset_slug: "ea-sports-fc-mobile-head-to-head",
       entry_amount_minor: 200000,
       commission_bps: 1000,
-      title: "Free Fire quick room"
+      title: "Quick room"
     });
 
     expect(parsed).toMatchObject({
-      game_slug: "free-fire",
-      ruleset_slug: "free-fire-clash-squad-solo-beta",
+      game_slug: "ea-sports-fc-mobile",
+      ruleset_slug: "ea-sports-fc-mobile-head-to-head",
+      open_on_create: false,
       entry_amount_minor: 200000
     });
+  });
+
+  it("can request a room to open immediately after creation", () => {
+    const parsed = createMatchRoomSchema.parse({
+      game_slug: "ea-sports-fc-mobile",
+      ruleset_slug: "ea-sports-fc-mobile-head-to-head",
+      entry_amount_minor: 10000,
+      open_on_create: true
+    });
+
+    expect(parsed.open_on_create).toBe(true);
   });
 
   it("rejects unreasonable entry amounts", () => {
     expect(() =>
       createMatchRoomSchema.parse({
+        game_slug: "ea-sports-fc-mobile",
+        ruleset_slug: "ea-sports-fc-mobile-head-to-head",
         entry_amount_minor: 10_000_001
       })
     ).toThrow();

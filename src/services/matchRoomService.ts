@@ -30,6 +30,7 @@ type CreateRoomInput = {
   title?: string;
   metadata?: JsonRecord;
   expiresAt?: Date;
+  openOnCreate?: boolean;
 };
 
 type TransitionInput = {
@@ -140,28 +141,46 @@ export const matchRoomService = {
         },
         client
       );
-      await communityReferralService.refreshRewardStatusForUser(input.actor.id, client);
-      await realtimeEventService.emitMatchRoomEvent(
-        room.id,
+
+      let responseRoom = room;
+      if (input.openOnCreate) {
+        assertMatchTransition(room.status, "open");
+        responseRoom = await matchRoomQueries.updateStatus(room.id, "open", client);
+        await matchRoomQueries.createStateEvent(
+          {
+            matchRoomId: room.id,
+            fromStatus: room.status,
+            toStatus: "open",
+            actorUserId: input.actor.id,
+            reason: "room_opened_on_create",
+            metadata: { room_code: room.room_code }
+          },
+          client
+        );
+      }
+
+      await realtimeEventService.emitForUsers(
         {
-          eventType: "match.room.created",
+          userIds: [input.actor.id],
+          eventType: input.openOnCreate ? "match.room.created_open" : "match.room.created",
           entityType: "match_room",
           entityId: room.id,
           actorUserId: input.actor.id,
-          payload: { room_code: room.room_code, status: room.status }
+          payload: { room_code: room.room_code, status: responseRoom.status }
         },
         client
       );
 
       await client.query("COMMIT");
+      void communityReferralService.refreshRewardStatusForUser(input.actor.id).catch(() => undefined);
       await securityEventService.record({
         event: "match_room.created",
         actor: input.actor,
-        message: "Match room created.",
-        metadata: { match_room_id: room.id, room_code: room.room_code }
+        message: input.openOnCreate ? "Match room created and opened." : "Match room created.",
+        metadata: { match_room_id: room.id, room_code: room.room_code, status: responseRoom.status }
       });
 
-      return room;
+      return responseRoom;
     } catch (error) {
       await client.query("ROLLBACK");
       throw error;
@@ -192,7 +211,6 @@ export const matchRoomService = {
         },
         client
       );
-      await communityReferralService.refreshRewardStatusForUser(actor.id, client);
       await realtimeEventService.emitMatchRoomEvent(
         room.id,
         {
@@ -206,6 +224,7 @@ export const matchRoomService = {
       );
 
       await client.query("COMMIT");
+      void communityReferralService.refreshRewardStatusForUser(actor.id).catch(() => undefined);
       await securityEventService.record({
         event: "match_room.opened",
         actor,

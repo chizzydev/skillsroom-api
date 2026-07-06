@@ -34,7 +34,8 @@ export const matchRoomController = {
       commissionBps: req.body.commission_bps as number,
       title: req.body.title as string | undefined,
       metadata: req.body.metadata as Record<string, unknown> | undefined,
-      expiresAt: req.body.expires_at ? new Date(req.body.expires_at as string) : undefined
+      expiresAt: req.body.expires_at ? new Date(req.body.expires_at as string) : undefined,
+      openOnCreate: req.body.open_on_create === true
     });
 
     res.status(201).json(ok({ room }));
