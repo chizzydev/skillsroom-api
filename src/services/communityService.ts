@@ -31,7 +31,7 @@ import type {
 } from "../types/domain.js";
 import { AppError } from "../utils/AppError.js";
 import { isProfileComplete, normalizeUsername } from "../utils/identity.js";
-import { scheduleNotificationEmails } from "./emailNotificationService.js";
+import { scheduleNotificationEmailPayloads, scheduleNotificationEmails } from "./emailNotificationService.js";
 import { realtimeEventService } from "./realtimeEventService.js";
 import { securityEventService } from "./securityEventService.js";
 
@@ -424,7 +424,7 @@ async function fanoutTournamentAnnouncement(
 ) {
   const announcement = await communityAnnouncementQueries.findById(announcementId, db);
   const notifications: UserNotification[] = [];
-  if (!announcement) return announcement;
+  if (!announcement) return { announcement, notifications };
 
   if (announcement.tournament_id) {
     const detail = await tournamentQueries.findDetailById(announcement.tournament_id, db);
@@ -468,6 +468,65 @@ async function fanoutTournamentAnnouncement(
   );
 
   return { announcement, notifications };
+}
+
+async function fanoutPlatformAnnouncement(
+  announcementId: string,
+  actor: AuthenticatedUser,
+  db: Parameters<typeof communityQueries.createNotification>[1]
+) {
+  const announcement = await communityAnnouncementQueries.findById(announcementId, db);
+  const notifications: UserNotification[] = [];
+  const emailNotifications: Parameters<typeof scheduleNotificationEmailPayloads>[0] = [];
+  if (!announcement || announcement.tournament_id) return { announcement, notifications, emailNotifications };
+
+  const recipients = await appUserQueries.listAnnouncementNotificationRecipients(db);
+  const actionUrl = `/community/announcements/${announcement.id}`;
+
+  for (const recipient of recipients) {
+    if (recipient.id === actor.id) continue;
+
+    if (recipient.in_app_enabled) {
+      const notification = await communityQueries.createNotification(
+        {
+          userId: recipient.id,
+          actorUserId: actor.id,
+          title: announcement.title,
+          body: announcement.summary,
+          actionUrl,
+          notificationType: "platform_announcement",
+          metadata: { announcement_id: announcement.id, category: announcement.category, priority: announcement.priority }
+        },
+        db
+      );
+      notifications.push(notification);
+      await realtimeEventService.emitNotificationCreated(notification, actor.id, undefined, db);
+    }
+
+    if (recipient.email_enabled && recipient.email) {
+      emailNotifications.push({
+        user_id: recipient.id,
+        title: announcement.title,
+        body: announcement.summary,
+        action_url: actionUrl,
+        notification_type: "platform_announcement"
+      });
+    }
+  }
+
+  await communityQueries.createFeedItem(
+    {
+      actorUserId: actor.id,
+      eventType: "community.announcement.published",
+      visibility: "public",
+      title: announcementFeedTitle(announcement),
+      body: announcement.summary,
+      metadata: { announcement_id: announcement.id, scope: announcement.scope, tournament_id: announcement.tournament_id }
+    },
+    db
+  );
+
+  return { announcement, notifications, emailNotifications };
 }
 
 export const communityService = {
@@ -773,7 +832,7 @@ export const communityService = {
     publishNow: boolean;
   }) => {
     const client = await dbPool.connect();
-    let emailNotifications: UserNotification[] = [];
+    let emailNotifications: Parameters<typeof scheduleNotificationEmailPayloads>[0] = [];
     try {
       await client.query("BEGIN");
       await assertAnnouncementManagementAccess(
@@ -801,11 +860,16 @@ export const communityService = {
       );
       if (input.publishNow) {
         await communityAnnouncementQueries.publish(created.id, input.actor.id, client);
-        const fanout = await fanoutTournamentAnnouncement(created.id, input.actor, client);
-        emailNotifications = fanout?.notifications ?? [];
+        if (input.scope === "platform") {
+          const fanout = await fanoutPlatformAnnouncement(created.id, input.actor, client);
+          emailNotifications = fanout.emailNotifications;
+        } else {
+          const fanout = await fanoutTournamentAnnouncement(created.id, input.actor, client);
+          emailNotifications = fanout?.notifications ?? [];
+        }
       }
       await client.query("COMMIT");
-      scheduleNotificationEmails(emailNotifications);
+      scheduleNotificationEmailPayloads(emailNotifications);
       await securityEventService.record({
         event: "community.announcement.created",
         actor: input.actor,
@@ -872,7 +936,7 @@ export const communityService = {
 
   publishAnnouncement: async (actor: AuthenticatedUser, announcementId: string) => {
     const client = await dbPool.connect();
-    let emailNotifications: UserNotification[] = [];
+    let emailNotifications: Parameters<typeof scheduleNotificationEmailPayloads>[0] = [];
     try {
       await client.query("BEGIN");
       const announcement = await communityAnnouncementQueries.findByIdForUpdate(announcementId, client);
@@ -882,10 +946,12 @@ export const communityService = {
         client
       );
       await communityAnnouncementQueries.publish(announcementId, actor.id, client);
-      const published = await fanoutTournamentAnnouncement(announcementId, actor, client);
+      const published = announcement.scope === "platform"
+        ? await fanoutPlatformAnnouncement(announcementId, actor, client)
+        : await fanoutTournamentAnnouncement(announcementId, actor, client);
       await client.query("COMMIT");
-      emailNotifications = published?.notifications ?? [];
-      scheduleNotificationEmails(emailNotifications);
+      emailNotifications = "emailNotifications" in published ? published.emailNotifications : published?.notifications ?? [];
+      scheduleNotificationEmailPayloads(emailNotifications);
       return published?.announcement;
     } catch (error) {
       await client.query("ROLLBACK");

@@ -18,6 +18,13 @@ export type AppUserRow = {
   updated_at: string;
 };
 
+export type AnnouncementNotificationRecipient = {
+  id: string;
+  email: string | null;
+  in_app_enabled: boolean;
+  email_enabled: boolean;
+};
+
 type UpsertAppUserInput = {
   id: string;
   email?: string;
@@ -104,6 +111,22 @@ export const appUserQueries = {
       [userId]
     );
     return result.rows[0] ?? null;
+  },
+
+  listAnnouncementNotificationRecipients: async (db: Queryable = dbPool): Promise<AnnouncementNotificationRecipient[]> => {
+    const result = await db.query<AnnouncementNotificationRecipient>(
+      `SELECT
+         u.id,
+         u.email,
+         COALESCE(np.in_app_enabled, TRUE) AS in_app_enabled,
+         COALESCE(np.email_enabled, FALSE) AS email_enabled
+       FROM app_users u
+       LEFT JOIN notification_preferences np ON np.user_id = u.id
+       WHERE u.status = 'active'
+         AND COALESCE(u.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
+       ORDER BY u.created_at ASC`
+    );
+    return result.rows;
   },
 
   hasPlatformOwner: async (db: Queryable = dbPool): Promise<boolean> => {
