@@ -503,12 +503,13 @@ export const matchRoomService = {
       throw new AppError("Match room was not found.", 404, "MATCH_ROOM_NOT_FOUND");
     }
 
-    const [events, participants, tournament_match_check_ins] = await Promise.all([
+    const [events, participants, tournament_match_check_ins, participantCount] = await Promise.all([
       matchRoomQueries.listStateEvents(matchRoomId),
       matchRoomQueries.listParticipants(matchRoomId),
-      matchRoomQueries.listTournamentMatchCheckIns(matchRoomId)
+      matchRoomQueries.listTournamentMatchCheckIns(matchRoomId),
+      matchRoomQueries.countJoinedParticipants(matchRoomId)
     ]);
-    return { room, participants, events, tournament_match_check_ins };
+    return { room: { ...room, participant_count: participantCount }, participants, events, tournament_match_check_ins };
   },
 
   checkInTournamentMatch: async (matchRoomId: string, actor: AuthenticatedUser) => {

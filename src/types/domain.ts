@@ -355,6 +355,7 @@ export type MatchRoom = {
   expires_at: string | null;
   created_at: string;
   updated_at: string;
+  participant_count?: number;
 };
 
 export type MatchParticipant = {
