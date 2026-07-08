@@ -137,6 +137,38 @@ describe("communityValidator", () => {
     ).toThrow();
   });
 
+  it("accepts platform announcements with only title and body", () => {
+    const parsed = createAnnouncementSchema.parse({
+      scope: "platform",
+      category: "announcement",
+      priority: "normal",
+      title: "Weekend room update",
+      summary: "",
+      body: "Weekend rooms now support clearer funding and result updates for players.",
+      cta_label: "",
+      cta_url: ""
+    });
+
+    expect(parsed.summary).toBeUndefined();
+    expect(parsed.cta_label).toBeUndefined();
+    expect(parsed.cta_url).toBeUndefined();
+  });
+
+  it("does not block announcements when CTA details are incomplete", () => {
+    const parsed = createAnnouncementSchema.parse({
+      scope: "platform",
+      category: "announcement",
+      priority: "normal",
+      title: "Open rooms update",
+      body: "Players can now follow room updates more clearly from the room page.",
+      cta_label: "Open rooms",
+      cta_url: ""
+    });
+
+    expect(parsed.cta_label).toBe("Open rooms");
+    expect(parsed.cta_url).toBeUndefined();
+  });
+
   it("accepts tournament and match livestream payloads", () => {
     const tournamentLink = createLivestreamSchema.parse({
       target_type: "tournament",

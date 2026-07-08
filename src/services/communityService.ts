@@ -207,6 +207,21 @@ function announcementFeedTitle(item: { scope: CommunityAnnouncementScope; tourna
   return item.scope === "tournament" && item.tournament_title ? `${item.tournament_title}: ${item.title}` : item.title;
 }
 
+function announcementSummary(summary: string | undefined, body: string) {
+  const explicit = summary?.replace(/\s+/g, " ").trim();
+  if (explicit) return explicit;
+
+  const derived = body.replace(/\s+/g, " ").trim();
+  if (derived.length <= 280) return derived;
+  return `${derived.slice(0, 277).trimEnd()}...`;
+}
+
+function announcementCta(label: string | undefined, url: string | undefined) {
+  const ctaLabel = label?.trim();
+  const ctaUrl = url?.trim();
+  return ctaLabel && ctaUrl ? { ctaLabel, ctaUrl } : { ctaLabel: undefined, ctaUrl: undefined };
+}
+
 function metadataString(metadata: JsonRecord | undefined, key: string) {
   const value = metadata?.[key];
   return typeof value === "string" && value.length ? value : null;
@@ -751,7 +766,7 @@ export const communityService = {
     category: CommunityAnnouncementCategory;
     priority: CommunityAnnouncementPriority;
     title: string;
-    summary: string;
+    summary?: string;
     body: string;
     ctaLabel?: string;
     ctaUrl?: string;
@@ -765,6 +780,7 @@ export const communityService = {
         { actor: input.actor, scope: input.scope, tournamentId: input.tournamentId ?? null },
         client
       );
+      const cta = announcementCta(input.ctaLabel, input.ctaUrl);
       const created = await communityAnnouncementQueries.create(
         {
           scope: input.scope,
@@ -775,10 +791,10 @@ export const communityService = {
           gameId: input.gameId,
           authorUserId: input.actor.id,
           title: input.title,
-          summary: input.summary,
+          summary: announcementSummary(input.summary, input.body),
           body: input.body,
-          ctaLabel: input.ctaLabel,
-          ctaUrl: input.ctaUrl,
+          ctaLabel: cta.ctaLabel,
+          ctaUrl: cta.ctaUrl,
           metadata: { created_by: input.actor.role }
         },
         client
@@ -813,7 +829,7 @@ export const communityService = {
       category: CommunityAnnouncementCategory;
       priority: CommunityAnnouncementPriority;
       title: string;
-      summary: string;
+      summary?: string;
       body: string;
       ctaLabel?: string;
       ctaUrl?: string;
@@ -828,6 +844,7 @@ export const communityService = {
         { actor, scope: announcement.scope, tournamentId: announcement.tournament_id },
         client
       );
+      const cta = announcementCta(input.ctaLabel, input.ctaUrl);
       await communityAnnouncementQueries.update(
         announcementId,
         {
@@ -835,10 +852,10 @@ export const communityService = {
           category: input.category,
           priority: input.priority,
           title: input.title,
-          summary: input.summary,
+          summary: announcementSummary(input.summary, input.body),
           body: input.body,
-          ctaLabel: input.ctaLabel,
-          ctaUrl: input.ctaUrl,
+          ctaLabel: cta.ctaLabel,
+          ctaUrl: cta.ctaUrl,
           metadata: { ...announcement.metadata, updated_by: actor.role }
         },
         client

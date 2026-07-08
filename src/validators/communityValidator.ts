@@ -329,7 +329,12 @@ export const announcementQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).optional()
 });
 
-const announcementUrlSchema = z.string().trim().url().max(500).optional();
+function blankToUndefined(value: unknown) {
+  return typeof value === "string" && value.trim() === "" ? undefined : value;
+}
+
+const optionalAnnouncementText = (schema: z.ZodString) => z.preprocess(blankToUndefined, schema.optional());
+const announcementUrlSchema = z.preprocess(blankToUndefined, z.string().trim().url().max(500).optional());
 
 const announcementPayloadSchema = z.object({
   scope: z.enum(["platform", "tournament"]),
@@ -338,9 +343,9 @@ const announcementPayloadSchema = z.object({
   category: z.enum(["announcement", "tournament_update", "winner_post", "maintenance", "incident", "sponsor_note"]).default("announcement"),
   priority: z.enum(["low", "normal", "high", "critical"]).default("normal"),
   title: z.string().trim().min(3).max(140),
-  summary: z.string().trim().min(8).max(280),
+  summary: optionalAnnouncementText(z.string().trim().min(8).max(280)),
   body: z.string().trim().min(12).max(4000),
-  cta_label: z.string().trim().min(2).max(40).optional(),
+  cta_label: optionalAnnouncementText(z.string().trim().min(2).max(40)),
   cta_url: announcementUrlSchema,
   publish_now: z.coerce.boolean().default(false)
 });
@@ -351,9 +356,6 @@ export const createAnnouncementSchema = announcementPayloadSchema.superRefine((v
   }
   if (value.scope === "platform" && value.tournament_id) {
     ctx.addIssue({ code: "custom", path: ["tournament_id"], message: "Platform announcements cannot target a tournament." });
-  }
-  if ((value.cta_label && !value.cta_url) || (!value.cta_label && value.cta_url)) {
-    ctx.addIssue({ code: "custom", path: ["cta_label"], message: "CTA label and URL must be provided together." });
   }
 });
 
