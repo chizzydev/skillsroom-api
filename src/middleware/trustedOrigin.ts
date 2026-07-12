@@ -36,7 +36,10 @@ function hasBearerAccessToken(req: Request) {
 }
 
 function isNativeMobileClient(req: Request) {
-  return req.header("x-skillrooms-client")?.trim().toLowerCase() === "mobile";
+  const client =
+    req.header("x-skillsroom-client") ??
+    req.header("x-skillrooms-client");
+  return client?.trim().toLowerCase() === "mobile";
 }
 
 export function trustedOrigin(req: Request, _res: Response, next: NextFunction) {
