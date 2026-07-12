@@ -1,4 +1,4 @@
-import { Router } from "express";
+﻿import express, { Router } from "express";
 import { communityController } from "../controllers/communityController.js";
 import { requireAuth } from "../middleware/requireAuth.js";
 import { chatMessageMutationLimiter } from "../middleware/rateLimiter.js";
@@ -13,6 +13,8 @@ import {
   chatAttachmentParamsSchema,
   chatMediaQuerySchema,
   chatMessageQuerySchema,
+  chatMessageDetailQuerySchema,
+  chatThreadQuerySchema,
   chatMessageSearchQuerySchema,
   chatTypingSchema,
   clanParamsSchema,
@@ -65,6 +67,8 @@ import {
   updateChatNotificationControlsSchema,
   updateChatChannelControlsSchema,
   chatPushSubscriptionSchema,
+  mobilePushDeviceDisableSchema,
+  mobilePushDeviceSchema,
   blockedChatUserParamsSchema
 } from "../validators/communityValidator.js";
 
@@ -76,6 +80,7 @@ communityRouter.get(
   validateRequest({ query: realtimeStreamQuerySchema }),
   asyncHandler(communityController.realtimeStream)
 );
+communityRouter.get("/chat/bootstrap", requireAuth, asyncHandler(communityController.chatBootstrap));
 communityRouter.get("/channels", requireAuth, asyncHandler(communityController.chatChannels));
 communityRouter.get("/push-subscriptions", requireAuth, asyncHandler(communityController.chatPushSubscriptions));
 communityRouter.post(
@@ -83,6 +88,18 @@ communityRouter.post(
   requireAuth,
   validateRequest({ body: chatPushSubscriptionSchema }),
   asyncHandler(communityController.registerChatPushSubscription)
+);
+communityRouter.post(
+  "/mobile-push/devices",
+  requireAuth,
+  validateRequest({ body: mobilePushDeviceSchema }),
+  asyncHandler(communityController.registerMobilePushDevice)
+);
+communityRouter.delete(
+  "/mobile-push/devices",
+  requireAuth,
+  validateRequest({ body: mobilePushDeviceDisableSchema }),
+  asyncHandler(communityController.unregisterMobilePushDevice)
 );
 communityRouter.get("/users/blocked", requireAuth, asyncHandler(communityController.blockedChatUsers));
 communityRouter.delete(
@@ -92,6 +109,7 @@ communityRouter.delete(
   asyncHandler(communityController.unblockChatUser)
 );
 communityRouter.get("/bookmarks", requireAuth, asyncHandler(communityController.chatBookmarks));
+communityRouter.get("/chat-media/content", asyncHandler(communityController.chatMediaContent));
 communityRouter.get(
   "/users/mentions",
   requireAuth,
@@ -123,6 +141,13 @@ communityRouter.post(
   requireAuth,
   validateRequest({ params: chatAttachmentParamsSchema, body: completeChatAttachmentSchema }),
   asyncHandler(communityController.completeChatAttachment)
+);
+communityRouter.put(
+  "/channels/:channelIdOrSlug/attachments/:attachmentId/content",
+  requireAuth,
+  express.raw({ type: "application/octet-stream", limit: "12mb" }),
+  validateRequest({ params: chatAttachmentParamsSchema }),
+  asyncHandler(communityController.uploadChatAttachmentContent)
 );
 communityRouter.post(
   "/channels/:channelIdOrSlug/attachments/:attachmentId/cancel",
@@ -206,6 +231,12 @@ communityRouter.get(
   asyncHandler(communityController.searchChatMessages)
 );
 communityRouter.get(
+  "/channels/:channelIdOrSlug/messages/:messageId",
+  requireAuth,
+  validateRequest({ params: chatMessageParamsSchema, query: chatMessageDetailQuerySchema }),
+  asyncHandler(communityController.chatMessageDetail)
+);
+communityRouter.get(
   "/channels/:channelIdOrSlug/messages/:messageId/context",
   requireAuth,
   validateRequest({ params: chatMessageParamsSchema }),
@@ -214,7 +245,7 @@ communityRouter.get(
 communityRouter.get(
   "/channels/:channelIdOrSlug/messages/:messageId/thread",
   requireAuth,
-  validateRequest({ params: chatMessageParamsSchema }),
+  validateRequest({ params: chatMessageParamsSchema, query: chatThreadQuerySchema }),
   asyncHandler(communityController.chatThread)
 );
 communityRouter.get(
@@ -561,3 +592,7 @@ communityRouter.post(
   validateRequest({ body: createFeedItemSchema }),
   asyncHandler(communityController.createFeedItem)
 );
+
+
+
+

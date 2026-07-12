@@ -147,12 +147,17 @@ export const authAdapter = {
     options: { minimumRole?: UserRole } = {}
   ): Promise<AuthenticatedUser> {
     try {
-      const user =
-        token.startsWith("skillrooms.") || env.AUTH_PROVIDER === "skill-rooms"
-          ? await ownedAuthService.verifyAccessToken(token)
-          : token.startsWith(`${env.DECIDE_AUTH_TOKEN_PREFIX}.`) || env.AUTH_PROVIDER === "decide-mobile"
+      const user = token.startsWith("skillrooms.")
+  ? await ownedAuthService.verifyAccessToken(token)
+  : token.startsWith(`${env.DECIDE_AUTH_TOKEN_PREFIX}.`)
+    ? verifyDecideMobileToken(token)
+    : token.startsWith("skillrooms-dev.")
+      ? verifyDevAccessToken(token)
+      : env.AUTH_PROVIDER === "skill-rooms"
+        ? await ownedAuthService.verifyAccessToken(token)
+        : env.AUTH_PROVIDER === "decide-mobile"
           ? verifyDecideMobileToken(token)
-          : token.startsWith("skillrooms-dev.") || env.AUTH_PROVIDER === "dev"
+          : env.AUTH_PROVIDER === "dev"
             ? verifyDevAccessToken(token)
             : await verifyJwtToken(token);
 

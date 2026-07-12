@@ -4,7 +4,8 @@ const streamingProviderSchema = z.enum(["youtube", "twitch"]);
 
 export const startStreamingOauthSchema = z.object({
   provider: streamingProviderSchema,
-  redirect_path: z.string().trim().min(1).max(240).startsWith("/").optional()
+  redirect_path: z.string().trim().min(1).max(240).startsWith("/").optional(),
+  redirect_uri: z.string().trim().min(8).max(500).optional()
 });
 
 export const completeStreamingOauthSchema = z.object({

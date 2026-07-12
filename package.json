@@ -19,9 +19,13 @@
     "tournament:dry-run-check": "tsx src/workers/tournament-live-dry-run-check.ts",
     "db:migrate": "tsx src/db/migrate.ts",
     "db:seed": "tsx src/db/seed.ts",
-    "db:verify": "tsx src/db/verify.ts"
+    "db:verify": "tsx src/db/verify.ts",
+    "db:profile:chat": "tsx src/workers/chat-db-profile.ts",
+    "db:seed:chat-heavy": "tsx src/workers/chat-heavy-fixture.ts",
+    "chat:load": "tsx src/workers/chat-load-harness.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1083.0",
     "cors": "^2.8.6",
     "dotenv": "^17.3.1",
     "express": "^5.2.1",

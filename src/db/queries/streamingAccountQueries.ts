@@ -117,6 +117,7 @@ export const streamingAccountQueries = {
       userId: string;
       provider: StreamingConnectedAccount["provider"];
       redirectPath?: string | null;
+      redirectUri?: string | null;
       codeVerifier?: string | null;
       expiresAt: string;
       metadata?: Record<string, unknown>;
@@ -142,7 +143,7 @@ export const streamingAccountQueries = {
         input.redirectPath ?? null,
         input.codeVerifier ?? null,
         input.expiresAt,
-        JSON.stringify(input.metadata ?? {})
+        JSON.stringify({ ...(input.metadata ?? {}), ...(input.redirectUri ? { redirect_uri: input.redirectUri } : {}) })
       ]
     );
     return result.rows[0];
@@ -156,6 +157,7 @@ export const streamingAccountQueries = {
     code_verifier: string | null;
     expires_at: string;
     consumed_at: string | null;
+    metadata: Record<string, unknown>;
   } | null> => {
     const result = await db.query(
       `UPDATE streaming_oauth_states
@@ -163,7 +165,7 @@ export const streamingAccountQueries = {
        WHERE state = $1
          AND consumed_at IS NULL
          AND expires_at > NOW()
-       RETURNING state, user_id, provider, redirect_path, code_verifier, expires_at, consumed_at`,
+       RETURNING state, user_id, provider, redirect_path, code_verifier, expires_at, consumed_at, metadata`,
       [state]
     );
     return result.rows[0] ?? null;

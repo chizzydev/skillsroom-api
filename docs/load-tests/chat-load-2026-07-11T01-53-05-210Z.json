@@ -1,0 +1,121 @@
+{
+  "apiBaseUrl": "http://localhost:4100",
+  "channelSlug": "chat_load_lab",
+  "userCount": 12,
+  "concurrency": 6,
+  "sseClients": 3,
+  "durationMs": 15000,
+  "summaries": [
+    {
+      "label": "channels",
+      "count": 13,
+      "ok": 13,
+      "failed": 0,
+      "p50_ms": 224.53,
+      "p95_ms": 511.99,
+      "p99_ms": 511.99,
+      "max_ms": 511.99
+    },
+    {
+      "label": "health",
+      "count": 1,
+      "ok": 1,
+      "failed": 0,
+      "p50_ms": 77.95,
+      "p95_ms": 77.95,
+      "p99_ms": 77.95,
+      "max_ms": 77.95
+    },
+    {
+      "label": "messages_list",
+      "count": 19,
+      "ok": 18,
+      "failed": 1,
+      "p50_ms": 1109.4,
+      "p95_ms": 3688.42,
+      "p99_ms": 3688.42,
+      "max_ms": 3688.42
+    },
+    {
+      "label": "presence",
+      "count": 5,
+      "ok": 5,
+      "failed": 0,
+      "p50_ms": 937.63,
+      "p95_ms": 1036.79,
+      "p99_ms": 1036.79,
+      "max_ms": 1036.79
+    },
+    {
+      "label": "reaction",
+      "count": 17,
+      "ok": 17,
+      "failed": 0,
+      "p50_ms": 1865.22,
+      "p95_ms": 2292.26,
+      "p99_ms": 2292.26,
+      "max_ms": 2292.26
+    },
+    {
+      "label": "search",
+      "count": 6,
+      "ok": 6,
+      "failed": 0,
+      "p50_ms": 661.34,
+      "p95_ms": 1246.61,
+      "p99_ms": 1246.61,
+      "max_ms": 1246.61
+    },
+    {
+      "label": "send_message",
+      "count": 6,
+      "ok": 6,
+      "failed": 0,
+      "p50_ms": 1731.3,
+      "p95_ms": 4348.02,
+      "p99_ms": 4348.02,
+      "max_ms": 4348.02
+    },
+    {
+      "label": "sse_stream",
+      "count": 2,
+      "ok": 0,
+      "failed": 2,
+      "p50_ms": null,
+      "p95_ms": null,
+      "p99_ms": null,
+      "max_ms": null
+    },
+    {
+      "label": "typing",
+      "count": 6,
+      "ok": 6,
+      "failed": 0,
+      "p50_ms": 934.11,
+      "p95_ms": 1119.91,
+      "p99_ms": 1119.91,
+      "max_ms": 1119.91
+    }
+  ],
+  "errors": [
+    {
+      "label": "sse_stream",
+      "ok": false,
+      "ms": 6580.331,
+      "error": "terminated"
+    },
+    {
+      "label": "sse_stream",
+      "ok": false,
+      "ms": 6582.3258000000005,
+      "error": "terminated"
+    },
+    {
+      "label": "messages_list",
+      "ok": false,
+      "ms": 1263.475199999999,
+      "error": "HTTP 500: {\"ok\":false,\"error\":{\"code\":\"INTERNAL_SERVER_ERROR\",\"message\":\"Something went wrong.\",\"requestId\":\"e7d067fb-fced-4a4a-9c24-09d4e54b3ca1\"}}"
+    }
+  ],
+  "total_requests": 75
+}

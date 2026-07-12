@@ -1,0 +1,268 @@
+{
+    "ok":  true,
+    "data":  {
+                 "channel":  {
+                                 "id":  "c82b5ef3-f88e-492d-8442-f5d7f0090e7d",
+                                 "slug":  "chat_load_lab",
+                                 "channel_type":  "group",
+                                 "visibility":  "members",
+                                 "status":  "active",
+                                 "title":  "Chat Load Lab",
+                                 "description":  "Heavy chat fixture for profiling mobile and web chat hot paths.",
+                                 "game_id":  null,
+                                 "tournament_id":  null,
+                                 "match_room_id":  null,
+                                 "created_by_user_id":  "chat-load-user-001",
+                                 "metadata":  {
+                                                  "fixture":  "chat-heavy"
+                                              },
+                                 "last_message_id":  "e0f7de13-c048-4a6b-881e-d14b62cc74c1",
+                                 "last_message_at":  "2026-07-10T16:58:00.992Z",
+                                 "created_at":  "2026-07-10T07:25:39.225Z",
+                                 "updated_at":  "2026-07-10T16:58:48.648Z",
+                                 "slow_mode_seconds":  0,
+                                 "lockdown_until":  null,
+                                 "lockdown_reason":  null,
+                                 "locked_by_user_id":  null,
+                                 "membership_status":  "active",
+                                 "membership_role":  "owner",
+                                 "membership_last_read_at":  "2026-07-10T16:57:45.918Z",
+                                 "membership_last_seen_at":  "2026-07-10T16:57:45.918Z",
+                                 "membership_notification_level":  "all",
+                                 "membership_dm_notification_level":  "all",
+                                 "membership_push_enabled":  true,
+                                 "last_message_body":  "Load harness message 5-9-1783702680458",
+                                 "last_message_sender_user_id":  "chat-load-user-003",
+                                 "last_message_sender_label":  "Chat Load User 3",
+                                 "dm_peer_user_id":  null,
+                                 "dm_peer_username":  null,
+                                 "dm_peer_display_name":  null,
+                                 "dm_peer_label":  null,
+                                 "unread_count":  6,
+                                 "online_count":  0
+                             },
+                 "root_message_id":  "8250bbaf-b91d-40a9-afc7-2baec1b4dd00",
+                 "messages":  [
+                                  {
+                                      "id":  "8250bbaf-b91d-40a9-afc7-2baec1b4dd00",
+                                      "channel_id":  "c82b5ef3-f88e-492d-8442-f5d7f0090e7d",
+                                      "sender_user_id":  "chat-load-user-035",
+                                      "message_kind":  "user",
+                                      "status":  "visible",
+                                      "body":  "The champions are coming and this channel should stay fast. #4075",
+                                      "client_message_id":  "chat-heavy-4075",
+                                      "hidden_by_user_id":  null,
+                                      "hidden_at":  null,
+                                      "deleted_by_user_id":  null,
+                                      "deleted_at":  null,
+                                      "created_at":  "2026-07-10T07:10:14.225Z",
+                                      "updated_at":  "2026-07-10T08:02:40.465Z",
+                                      "reply_to_message_id":  null,
+                                      "mentions":  [
+
+                                                   ],
+                                      "link_preview":  {
+
+                                                       },
+                                      "edited_at":  null,
+                                      "edit_count":  0,
+                                      "search_vector":  "\u00274075\u0027:11 \u0027and\u0027:5 \u0027are\u0027:3 \u0027champions\u0027:2 \u0027channel\u0027:7 \u0027coming\u0027:4 \u0027fast\u0027:10 \u0027should\u0027:8 \u0027stay\u0027:9 \u0027the\u0027:1 \u0027this\u0027:6",
+                                      "thread_root_message_id":  null,
+                                      "forwarded_from_message_id":  null,
+                                      "forwarded_from_channel_id":  null,
+                                      "sender_username":  "chatload035",
+                                      "sender_display_name":  "Chat Load User 35",
+                                      "reply_to_body":  null,
+                                      "reply_to_status":  null,
+                                      "reply_to_sender_user_id":  null,
+                                      "reply_to_sender_label":  null,
+                                      "reactions":  [
+                                                        "@{count=1; reaction=gg; reacted_by_me=False}",
+                                                        "@{count=1; reaction=thumbs_up; reacted_by_me=True}"
+                                                    ],
+                                      "pinned_at":  null,
+                                      "pinned_by_user_id":  null,
+                                      "metadata":  {
+                                                       "seq":  4075,
+                                                       "fixture":  "chat-heavy"
+                                                   },
+                                      "attachments":  [
+
+                                                      ],
+                                      "bookmarked_by_me":  false,
+                                      "thread_reply_count":  3,
+                                      "poll":  null,
+                                      "sender_label":  "Chat Load User 35",
+                                      "editable_until":  "2026-07-10T07:25:14.225Z"
+                                  },
+                                  {
+                                      "id":  "28a388f7-fc60-43b0-b4ee-272f3050a9b9",
+                                      "channel_id":  "c82b5ef3-f88e-492d-8442-f5d7f0090e7d",
+                                      "sender_user_id":  "chat-load-user-037",
+                                      "message_kind":  "user",
+                                      "status":  "visible",
+                                      "body":  "Search performance should survive real chat traffic. #4077",
+                                      "client_message_id":  "chat-heavy-4077",
+                                      "hidden_by_user_id":  null,
+                                      "hidden_at":  null,
+                                      "deleted_by_user_id":  null,
+                                      "deleted_at":  null,
+                                      "created_at":  "2026-07-10T07:10:16.225Z",
+                                      "updated_at":  "2026-07-10T08:02:40.465Z",
+                                      "reply_to_message_id":  "6f8be699-4672-41c7-9290-9468af5ce8c1",
+                                      "mentions":  [
+
+                                                   ],
+                                      "link_preview":  {
+
+                                                       },
+                                      "edited_at":  null,
+                                      "edit_count":  0,
+                                      "search_vector":  "\u00274077\u0027:8 \u0027chat\u0027:6 \u0027performance\u0027:2 \u0027real\u0027:5 \u0027search\u0027:1 \u0027should\u0027:3 \u0027survive\u0027:4 \u0027traffic\u0027:7",
+                                      "thread_root_message_id":  "8250bbaf-b91d-40a9-afc7-2baec1b4dd00",
+                                      "forwarded_from_message_id":  null,
+                                      "forwarded_from_channel_id":  null,
+                                      "sender_username":  "chatload037",
+                                      "sender_display_name":  "Chat Load User 37",
+                                      "reply_to_body":  "Uploading proof, checking reactions, mentions, and thread counts. #4076",
+                                      "reply_to_status":  "visible",
+                                      "reply_to_sender_user_id":  "chat-load-user-036",
+                                      "reply_to_sender_label":  "Chat Load User 36",
+                                      "reactions":  [
+                                                        "@{count=2; reaction=gamepad; reacted_by_me=False}",
+                                                        "@{count=2; reaction=heart; reacted_by_me=True}",
+                                                        "@{count=1; reaction=fire; reacted_by_me=False}",
+                                                        "@{count=1; reaction=gg; reacted_by_me=False}",
+                                                        "@{count=1; reaction=thumbs_up; reacted_by_me=False}",
+                                                        "@{count=1; reaction=trophy; reacted_by_me=False}"
+                                                    ],
+                                      "pinned_at":  null,
+                                      "pinned_by_user_id":  null,
+                                      "metadata":  {
+                                                       "seq":  4077,
+                                                       "fixture":  "chat-heavy"
+                                                   },
+                                      "attachments":  [
+
+                                                      ],
+                                      "bookmarked_by_me":  false,
+                                      "thread_reply_count":  0,
+                                      "poll":  null,
+                                      "sender_label":  "Chat Load User 37",
+                                      "editable_until":  "2026-07-10T07:25:16.225Z"
+                                  },
+                                  {
+                                      "id":  "dfecfbe8-734f-4760-a8ba-60bcdc8908b0",
+                                      "channel_id":  "c82b5ef3-f88e-492d-8442-f5d7f0090e7d",
+                                      "sender_user_id":  "chat-load-user-006",
+                                      "message_kind":  "user",
+                                      "status":  "visible",
+                                      "body":  "This is a poll marker and attachment-heavy mobile render test. #4086",
+                                      "client_message_id":  "chat-heavy-4086",
+                                      "hidden_by_user_id":  null,
+                                      "hidden_at":  null,
+                                      "deleted_by_user_id":  null,
+                                      "deleted_at":  null,
+                                      "created_at":  "2026-07-10T07:10:25.225Z",
+                                      "updated_at":  "2026-07-10T08:02:40.465Z",
+                                      "reply_to_message_id":  "f5b7ea45-a06d-4f5d-a982-7add1e92c56a",
+                                      "mentions":  [
+
+                                                   ],
+                                      "link_preview":  {
+
+                                                       },
+                                      "edited_at":  null,
+                                      "edit_count":  0,
+                                      "search_vector":  "\u00274086\u0027:13 \u0027a\u0027:3 \u0027and\u0027:6 \u0027attachment\u0027:8 \u0027attachment-heavy\u0027:7 \u0027heavy\u0027:9 \u0027is\u0027:2 \u0027marker\u0027:5 \u0027mobile\u0027:10 \u0027poll\u0027:4 \u0027render\u0027:11 \u0027test\u0027:12 \u0027this\u0027:1",
+                                      "thread_root_message_id":  "8250bbaf-b91d-40a9-afc7-2baec1b4dd00",
+                                      "forwarded_from_message_id":  null,
+                                      "forwarded_from_channel_id":  null,
+                                      "sender_username":  "chatload006",
+                                      "sender_display_name":  "Chat Load User 6",
+                                      "reply_to_body":  "Search performance should survive real chat traffic. #4085",
+                                      "reply_to_status":  "visible",
+                                      "reply_to_sender_user_id":  "chat-load-user-005",
+                                      "reply_to_sender_label":  "Chat Load User 5",
+                                      "reactions":  [
+                                                        "@{count=2; reaction=fire; reacted_by_me=False}",
+                                                        "@{count=2; reaction=gg; reacted_by_me=True}",
+                                                        "@{count=1; reaction=gamepad; reacted_by_me=False}",
+                                                        "@{count=1; reaction=heart; reacted_by_me=False}",
+                                                        "@{count=1; reaction=thumbs_up; reacted_by_me=False}",
+                                                        "@{count=1; reaction=trophy; reacted_by_me=False}"
+                                                    ],
+                                      "pinned_at":  null,
+                                      "pinned_by_user_id":  null,
+                                      "metadata":  {
+                                                       "seq":  4086,
+                                                       "fixture":  "chat-heavy"
+                                                   },
+                                      "attachments":  [
+
+                                                      ],
+                                      "bookmarked_by_me":  false,
+                                      "thread_reply_count":  0,
+                                      "poll":  null,
+                                      "sender_label":  "Chat Load User 6",
+                                      "editable_until":  "2026-07-10T07:25:25.225Z"
+                                  },
+                                  {
+                                      "id":  "34dceab1-ccec-4ee1-b6ab-7c957947db12",
+                                      "channel_id":  "c82b5ef3-f88e-492d-8442-f5d7f0090e7d",
+                                      "sender_user_id":  "chat-load-user-015",
+                                      "message_kind":  "user",
+                                      "status":  "visible",
+                                      "body":  "Reply flow, bookmarks, pins, and realtime updates all need scale. #4095",
+                                      "client_message_id":  "chat-heavy-4095",
+                                      "hidden_by_user_id":  null,
+                                      "hidden_at":  null,
+                                      "deleted_by_user_id":  null,
+                                      "deleted_at":  null,
+                                      "created_at":  "2026-07-10T07:10:34.225Z",
+                                      "updated_at":  "2026-07-10T08:02:40.465Z",
+                                      "reply_to_message_id":  "20be75db-92ec-4571-b898-ff518f9ea1b0",
+                                      "mentions":  [
+
+                                                   ],
+                                      "link_preview":  {
+
+                                                       },
+                                      "edited_at":  null,
+                                      "edit_count":  0,
+                                      "search_vector":  "\u00274095\u0027:11 \u0027all\u0027:8 \u0027and\u0027:5 \u0027bookmarks\u0027:3 \u0027flow\u0027:2 \u0027need\u0027:9 \u0027pins\u0027:4 \u0027realtime\u0027:6 \u0027reply\u0027:1 \u0027scale\u0027:10 \u0027updates\u0027:7",
+                                      "thread_root_message_id":  "8250bbaf-b91d-40a9-afc7-2baec1b4dd00",
+                                      "forwarded_from_message_id":  null,
+                                      "forwarded_from_channel_id":  null,
+                                      "sender_username":  "chatload015",
+                                      "sender_display_name":  "Chat Load User 15",
+                                      "reply_to_body":  "This is a poll marker and attachment-heavy mobile render test. #4094",
+                                      "reply_to_status":  "visible",
+                                      "reply_to_sender_user_id":  "chat-load-user-014",
+                                      "reply_to_sender_label":  "Chat Load User 14",
+                                      "reactions":  [
+                                                        "@{count=2; reaction=gamepad; reacted_by_me=False}",
+                                                        "@{count=2; reaction=heart; reacted_by_me=True}",
+                                                        "@{count=1; reaction=fire; reacted_by_me=False}",
+                                                        "@{count=1; reaction=gg; reacted_by_me=False}",
+                                                        "@{count=1; reaction=thumbs_up; reacted_by_me=False}",
+                                                        "@{count=1; reaction=trophy; reacted_by_me=False}"
+                                                    ],
+                                      "pinned_at":  null,
+                                      "pinned_by_user_id":  null,
+                                      "metadata":  {
+                                                       "seq":  4095,
+                                                       "fixture":  "chat-heavy"
+                                                   },
+                                      "attachments":  [
+
+                                                      ],
+                                      "bookmarked_by_me":  false,
+                                      "thread_reply_count":  0,
+                                      "poll":  null,
+                                      "sender_label":  "Chat Load User 15",
+                                      "editable_until":  "2026-07-10T07:25:34.225Z"
+                                  }
+                              ]
+             }
+}

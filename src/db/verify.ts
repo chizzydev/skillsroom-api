@@ -26,6 +26,8 @@ const requiredTables = [
   "room_moderation_holds",
   "user_notifications",
   "notification_preferences",
+  "mobile_push_devices",
+  "mobile_push_outbox",
   "room_invites",
   "activity_feed_items",
   "community_clans",

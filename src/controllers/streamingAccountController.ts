@@ -22,7 +22,8 @@ export const streamingAccountController = {
     res.status(201).json(ok(await streamingAccountService.startOauth(
       requireUser(req),
       req.body.provider,
-      req.body.redirect_path
+      req.body.redirect_path,
+      req.body.redirect_uri
     )));
   },
 

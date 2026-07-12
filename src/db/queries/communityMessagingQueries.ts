@@ -22,6 +22,47 @@ export type ChatModerationEventType =
 
 export type ChatAttachmentStatus = "pending" | "ready" | "attached" | "hidden" | "deleted" | "failed";
 
+export type ChatMessageListSummary = {
+  message_id: string;
+  attachment_count: number;
+  attachment_preview: JsonRecord | null;
+  thread_reply_count: number;
+  bookmarked_by_me: boolean;
+  reactions: ChatMessageReactionSummary[];
+  poll_summary: JsonRecord | null;
+};
+
+export type ChatLightweightMessage = ChatMessage & Omit<ChatMessageListSummary, "message_id">;
+
+export type ChatMessageSendPressure = {
+  duplicate_exists: boolean;
+  recent_count: number;
+  recent_url_count: number;
+};
+
+export type ChatMessageSendPreflight = ChatChannel & {
+  membership_id: string | null;
+  membership_status: ChatMembershipStatus | null;
+  membership_role: ChatMembership["role"] | null;
+  membership_muted_until: string | null;
+  sender_account_status: "active" | "locked" | "disabled" | null;
+  sender_account_created_at: string | null;
+  sender_email: string | null;
+  sender_display_name: string | null;
+  sender_username: string | null;
+  sender_profile_display_name: string | null;
+  last_user_message_id: string | null;
+  last_user_message_created_at: string | null;
+  duplicate_exists: boolean;
+  recent_count: number;
+  recent_url_count: number;
+};
+
+export type ChatChannelAccess = ChatChannel & {
+  membership_id: string | null;
+  membership_muted_until: string | null;
+};
+
 export type ChatAttachment = {
   id: string;
   channel_id: string;
@@ -347,6 +388,34 @@ export const communityMessagingQueries = {
     return result.rows[0] ?? null;
   },
 
+  findChannelAccess: async (
+    input: { channelId?: string | null; slug?: string | null; userId: string },
+    db: Queryable = dbPool
+  ): Promise<ChatChannelAccess | null> => {
+    const byId = Boolean(input.channelId);
+    const result = await db.query<ChatChannelAccess>(
+      `SELECT
+         c.*,
+         m.id AS membership_id,
+         m.status AS membership_status,
+         m.role AS membership_role,
+         m.muted_until AS membership_muted_until,
+         m.last_read_at AS membership_last_read_at,
+         m.last_seen_at AS membership_last_seen_at,
+         m.notification_level AS membership_notification_level,
+         m.dm_notification_level AS membership_dm_notification_level,
+         m.push_enabled AS membership_push_enabled
+       FROM chat_channels c
+       LEFT JOIN chat_memberships m
+         ON m.channel_id = c.id
+        AND m.user_id = $2
+       WHERE ${byId ? "c.id = $1::uuid" : "c.slug = $1"}
+       LIMIT 1`,
+      [byId ? input.channelId : input.slug, input.userId]
+    );
+    return result.rows[0] ?? null;
+  },
+
   findChannelByTarget: async (
     input: { channelType: ChatChannelType; gameId?: string | null; tournamentId?: string | null; matchRoomId?: string | null },
     db: Queryable = dbPool
@@ -429,15 +498,48 @@ export const communityMessagingQueries = {
 
   listChannelsForUser: async (userId: string, db: Queryable = dbPool): Promise<ChatChannel[]> => {
     const result = await db.query<ChatChannel>(
-      `SELECT
-         c.*,
-         m.status AS membership_status,
-         m.role AS membership_role,
-         m.last_read_at AS membership_last_read_at,
-         m.last_seen_at AS membership_last_seen_at,
-         m.notification_level AS membership_notification_level,
-         m.dm_notification_level AS membership_dm_notification_level,
-         m.push_enabled AS membership_push_enabled,
+      `WITH visible_channels AS (
+         SELECT
+           c.*,
+           m.status AS membership_status,
+           m.role AS membership_role,
+           m.last_read_at AS membership_last_read_at,
+           m.last_seen_at AS membership_last_seen_at,
+           m.notification_level AS membership_notification_level,
+           m.dm_notification_level AS membership_dm_notification_level,
+           m.push_enabled AS membership_push_enabled
+         FROM chat_channels c
+         LEFT JOIN chat_memberships m
+           ON m.channel_id = c.id
+          AND m.user_id = $1
+         WHERE c.status <> 'archived'
+           AND (
+             c.visibility = 'public'
+             OR c.channel_type = 'lobby'
+             OR m.status IN ('active', 'muted')
+           )
+       ),
+       unread_counts AS (
+         SELECT msg.channel_id, COUNT(*)::int AS count
+         FROM chat_messages msg
+         INNER JOIN visible_channels vc ON vc.id = msg.channel_id
+         WHERE msg.status = 'visible'
+           AND msg.sender_user_id IS DISTINCT FROM $1
+           AND (
+             vc.membership_last_read_at IS NULL
+             OR msg.created_at > vc.membership_last_read_at
+           )
+         GROUP BY msg.channel_id
+       ),
+       online_counts AS (
+         SELECT cp.channel_id, COUNT(*)::int AS count
+         FROM chat_presence cp
+         INNER JOIN visible_channels vc ON vc.id = cp.channel_id
+         WHERE cp.last_seen_at >= NOW() - INTERVAL '90 seconds'
+         GROUP BY cp.channel_id
+       )
+       SELECT
+         vc.*,
          last_msg.body AS last_message_body,
          last_msg.sender_user_id AS last_message_sender_user_id,
          COALESCE(last_sender_profile.display_name, last_sender_profile.username, last_sender.display_name, INITCAP(${safeAccountLabelSql("last_sender")}), CASE WHEN last_msg.id IS NULL THEN NULL ELSE 'Skillsroom player' END) AS last_message_sender_label,
@@ -447,12 +549,9 @@ export const communityMessagingQueries = {
          COALESCE(dm_peer_profile.display_name, dm_peer_profile.username, dm_peer_user.display_name, INITCAP(${safeAccountLabelSql("dm_peer_user")})) AS dm_peer_label,
          COALESCE(unread.count, 0)::int AS unread_count,
          COALESCE(online.count, 0)::int AS online_count
-       FROM chat_channels c
-       LEFT JOIN chat_memberships m
-         ON m.channel_id = c.id
-        AND m.user_id = $1
+       FROM visible_channels vc
        LEFT JOIN chat_messages last_msg
-         ON last_msg.id = c.last_message_id
+         ON last_msg.id = vc.last_message_id
         AND last_msg.status = 'visible'
        LEFT JOIN app_users last_sender
          ON last_sender.id = last_msg.sender_user_id
@@ -461,8 +560,8 @@ export const communityMessagingQueries = {
         AND last_sender.status = 'active'
         AND COALESCE(last_sender.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
        LEFT JOIN chat_memberships dm_peer_membership
-         ON dm_peer_membership.channel_id = c.id
-        AND c.channel_type = 'dm'
+         ON dm_peer_membership.channel_id = vc.id
+        AND vc.channel_type = 'dm'
         AND dm_peer_membership.user_id <> $1
         AND dm_peer_membership.status IN ('active', 'muted')
        LEFT JOIN app_users dm_peer_user
@@ -471,34 +570,13 @@ export const communityMessagingQueries = {
         AND COALESCE(dm_peer_user.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
        LEFT JOIN player_profiles dm_peer_profile
          ON dm_peer_profile.user_id = dm_peer_membership.user_id
-       LEFT JOIN LATERAL (
-         SELECT COUNT(*)::int AS count
-         FROM chat_messages msg
-         WHERE msg.channel_id = c.id
-           AND msg.status = 'visible'
-           AND msg.sender_user_id IS DISTINCT FROM $1
-           AND (
-             m.last_read_at IS NULL
-             OR msg.created_at > m.last_read_at
-           )
-       ) unread ON TRUE
-       LEFT JOIN LATERAL (
-         SELECT COUNT(*)::int AS count
-         FROM chat_presence cp
-         WHERE cp.channel_id = c.id
-           AND cp.last_seen_at >= NOW() - INTERVAL '90 seconds'
-       ) online ON TRUE
-       WHERE c.status <> 'archived'
-         AND (
-           c.visibility = 'public'
-           OR c.channel_type = 'lobby'
-           OR m.status IN ('active', 'muted')
-         )
+       LEFT JOIN unread_counts unread ON unread.channel_id = vc.id
+       LEFT JOIN online_counts online ON online.channel_id = vc.id
        ORDER BY
-         CASE c.slug WHEN 'global_lobby' THEN 0 ELSE 1 END,
-         CASE c.channel_type WHEN 'game' THEN 0 WHEN 'group' THEN 1 WHEN 'tournament' THEN 2 WHEN 'match_room' THEN 3 ELSE 4 END,
-         c.last_message_at DESC NULLS LAST,
-         c.created_at DESC`,
+         CASE vc.slug WHEN 'global_lobby' THEN 0 ELSE 1 END,
+         CASE vc.channel_type WHEN 'game' THEN 0 WHEN 'group' THEN 1 WHEN 'tournament' THEN 2 WHEN 'match_room' THEN 3 ELSE 4 END,
+         vc.last_message_at DESC NULLS LAST,
+         vc.created_at DESC`,
       [userId]
     );
     return result.rows;
@@ -519,6 +597,24 @@ export const communityMessagingQueries = {
       [username.trim()]
     );
     return result.rows[0] ?? null;
+  },
+
+  findPublicUsersByUsernames: async (
+    usernames: string[],
+    db: Queryable = dbPool
+  ): Promise<Array<{ user_id: string; username: string | null; display_name: string | null }>> => {
+    const normalized = [...new Set(usernames.map((username) => username.trim().toLowerCase()).filter(Boolean))];
+    if (!normalized.length) return [];
+    const result = await db.query<{ user_id: string; username: string | null; display_name: string | null }>(
+      `SELECT pp.user_id, pp.username, pp.display_name
+       FROM player_profiles pp
+       INNER JOIN app_users au ON au.id = pp.user_id
+       WHERE pp.username_normalized = ANY($1::text[])
+         AND au.status = 'active'
+         AND COALESCE(au.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')`,
+      [normalized]
+    );
+    return result.rows;
   },
 
   upsertMembership: async (
@@ -657,11 +753,160 @@ export const communityMessagingQueries = {
       cursorId?: string | null;
       limit: number;
       viewerUserId?: string | null;
+      lightweight?: boolean;
     },
     db: Queryable = dbPool
   ): Promise<ChatMessage[]> => {
     const ascending = Boolean(input.after) && !input.before && !input.cursorCreatedAt;
     const orderDirection = ascending ? "ASC" : "DESC";
+    if (input.lightweight) {
+      const result = await db.query<ChatLightweightMessage>(
+        `WITH page AS (
+           SELECT msg.*
+           FROM chat_messages msg
+           WHERE msg.channel_id = $1
+             AND msg.status IN ('visible', 'deleted')
+             AND ($2::timestamptz IS NULL OR msg.created_at < $2)
+             AND ($3::timestamptz IS NULL OR msg.created_at > $3)
+             AND ($5::timestamptz IS NULL OR (msg.created_at, msg.id) < ($5::timestamptz, $6::uuid))
+           ORDER BY msg.created_at ${orderDirection}, msg.id ${orderDirection}
+           LIMIT $4
+         ),
+         attachments AS (
+           SELECT
+             attachment.message_id,
+             COUNT(*)::int AS attachment_count,
+             (jsonb_agg(
+               jsonb_build_object(
+                 'id', attachment.id,
+                 'attachment_type', attachment.attachment_type,
+                 'status', attachment.status,
+                 'mime_type', attachment.mime_type,
+                 'byte_size', attachment.byte_size,
+                 'width', attachment.width,
+                 'height', attachment.height,
+                 'original_name', attachment.original_name,
+                 'alt_text', attachment.alt_text,
+                 'created_at', attachment.created_at
+               )
+               ORDER BY attachment.created_at ASC, attachment.id ASC
+             )->0) AS attachment_preview
+           FROM chat_attachments attachment
+           WHERE attachment.message_id IN (SELECT id FROM page)
+             AND attachment.status IN ('ready', 'attached')
+           GROUP BY attachment.message_id
+         ),
+         thread_counts AS (
+           SELECT thread_root_message_id AS message_id, COUNT(*)::int AS thread_reply_count
+           FROM chat_messages
+           WHERE thread_root_message_id IN (SELECT id FROM page)
+             AND status IN ('visible', 'deleted')
+           GROUP BY thread_root_message_id
+         ),
+         reaction_summary AS (
+           SELECT
+             grouped.message_id,
+             jsonb_agg(
+               jsonb_build_object(
+                 'reaction', grouped.reaction,
+                 'count', grouped.count,
+                 'reacted_by_me', grouped.reacted_by_me
+               )
+               ORDER BY grouped.count DESC, grouped.reaction ASC
+             ) AS reactions
+           FROM (
+             SELECT
+               message_id,
+               reaction,
+               COUNT(*)::int AS count,
+               BOOL_OR(user_id = $7) AS reacted_by_me
+             FROM chat_message_reactions
+             WHERE message_id IN (SELECT id FROM page)
+             GROUP BY message_id, reaction
+           ) grouped
+           GROUP BY grouped.message_id
+         ),
+         latest_polls AS (
+           SELECT DISTINCT ON (p.message_id)
+             p.message_id,
+             jsonb_build_object(
+               'message_id', p.message_id,
+               'id', p.id,
+               'channel_id', p.channel_id,
+               'question', p.question,
+               'allow_multiple', p.allow_multiple,
+               'status', p.status,
+               'closes_at', p.closes_at,
+               'closed_at', p.closed_at,
+               'created_at', p.created_at,
+               'updated_at', p.updated_at,
+               'total_votes', COALESCE(v.total_votes, 0)::int
+             ) AS poll_summary
+           FROM chat_polls p
+           LEFT JOIN LATERAL (
+             SELECT COUNT(*)::int AS total_votes
+             FROM chat_poll_votes pv
+             WHERE pv.poll_id = p.id
+           ) v ON TRUE
+           WHERE p.message_id IN (SELECT id FROM page)
+           ORDER BY p.message_id, p.created_at DESC
+         )
+         SELECT
+           msg.*,
+           CASE
+             WHEN au.status = 'active'
+               AND COALESCE(au.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
+             THEN pp.username
+             ELSE NULL
+           END AS sender_username,
+           CASE
+             WHEN au.status = 'active'
+               AND COALESCE(au.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
+             THEN COALESCE(pp.display_name, au.display_name, INITCAP(${safeAccountLabelSql("au")}))
+             ELSE NULL
+           END AS sender_display_name,
+           CASE WHEN reply.status = 'deleted' THEN 'This message was deleted.' ELSE reply.body END AS reply_to_body,
+           reply.status AS reply_to_status,
+           reply.sender_user_id AS reply_to_sender_user_id,
+           COALESCE(reply_profile.display_name, reply_profile.username, reply_user.display_name, INITCAP(${safeAccountLabelSql("reply_user")}), CASE WHEN reply.id IS NULL THEN NULL ELSE 'Skillsroom player' END) AS reply_to_sender_label,
+           COALESCE(attachments.attachment_count, 0)::int AS attachment_count,
+           attachments.attachment_preview,
+           COALESCE(thread_counts.thread_reply_count, 0)::int AS thread_reply_count,
+           (bookmark.message_id IS NOT NULL) AS bookmarked_by_me,
+           COALESCE(reaction_summary.reactions, '[]'::jsonb) AS reactions,
+           latest_polls.poll_summary
+         FROM page msg
+         LEFT JOIN app_users au ON au.id = msg.sender_user_id
+         LEFT JOIN player_profiles pp ON pp.user_id = msg.sender_user_id
+         LEFT JOIN chat_messages reply
+           ON reply.id = msg.reply_to_message_id
+         LEFT JOIN app_users reply_user ON reply_user.id = reply.sender_user_id
+         LEFT JOIN player_profiles reply_profile
+           ON reply_profile.user_id = reply.sender_user_id
+          AND reply_user.status = 'active'
+          AND COALESCE(reply_user.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
+         LEFT JOIN attachments ON attachments.message_id = msg.id
+         LEFT JOIN thread_counts ON thread_counts.message_id = msg.id
+         LEFT JOIN chat_message_bookmarks bookmark
+           ON bookmark.user_id = $7
+          AND bookmark.message_id = msg.id
+         LEFT JOIN reaction_summary ON reaction_summary.message_id = msg.id
+         LEFT JOIN latest_polls ON latest_polls.message_id = msg.id
+         ORDER BY msg.created_at ${orderDirection}, msg.id ${orderDirection}
+        `,
+        [
+          input.channelId,
+          input.before ?? null,
+          input.after ?? null,
+          input.limit,
+          input.cursorCreatedAt ?? null,
+          input.cursorId ?? null,
+          input.viewerUserId ?? null
+        ]
+      );
+      return ascending ? result.rows : result.rows.reverse();
+    }
+
     const result = await db.query<ChatMessage>(
       `SELECT
          msg.*,
@@ -755,8 +1000,287 @@ export const communityMessagingQueries = {
     },
     db: Queryable = dbPool
   ): Promise<ChatMessage[]> => {
-    const result = await db.query<ChatMessage>(
-      `SELECT
+    const plainTextSearchOnly = Boolean(
+      input.query?.trim() &&
+      !input.sender &&
+      !input.dateFrom &&
+      !input.dateToExclusive &&
+      !input.mentions &&
+      !input.links &&
+      !input.pinned
+    );
+    if (plainTextSearchOnly) {
+      const result = await db.query<ChatLightweightMessage>(
+        `WITH page AS (
+           SELECT msg.*
+           FROM chat_messages msg
+           WHERE msg.channel_id = $1
+             AND msg.status = 'visible'
+             AND msg.search_vector @@ websearch_to_tsquery('simple', $2)
+             AND ($4::timestamptz IS NULL OR (msg.created_at, msg.id) < ($4::timestamptz, $5::uuid))
+           ORDER BY msg.created_at DESC, msg.id DESC
+           LIMIT $6
+         ),
+         attachments AS (
+           SELECT
+             attachment.message_id,
+             COUNT(*)::int AS attachment_count,
+             (jsonb_agg(
+               jsonb_build_object(
+                 'id', attachment.id,
+                 'attachment_type', attachment.attachment_type,
+                 'status', attachment.status,
+                 'mime_type', attachment.mime_type,
+                 'byte_size', attachment.byte_size,
+                 'width', attachment.width,
+                 'height', attachment.height,
+                 'original_name', attachment.original_name,
+                 'alt_text', attachment.alt_text,
+                 'created_at', attachment.created_at
+               )
+               ORDER BY attachment.created_at ASC, attachment.id ASC
+             )->0) AS attachment_preview
+           FROM chat_attachments attachment
+           WHERE attachment.message_id IN (SELECT id FROM page)
+             AND attachment.status IN ('ready', 'attached')
+           GROUP BY attachment.message_id
+         ),
+         thread_counts AS (
+           SELECT thread_root_message_id AS message_id, COUNT(*)::int AS thread_reply_count
+           FROM chat_messages
+           WHERE thread_root_message_id IN (SELECT id FROM page)
+             AND status IN ('visible', 'deleted')
+           GROUP BY thread_root_message_id
+         ),
+         bookmarks AS (
+           SELECT message_id
+           FROM chat_message_bookmarks
+           WHERE user_id = $3
+             AND message_id IN (SELECT id FROM page)
+         ),
+         reaction_summary AS (
+           SELECT
+             grouped.message_id,
+             jsonb_agg(
+               jsonb_build_object(
+                 'reaction', grouped.reaction,
+                 'count', grouped.count,
+                 'reacted_by_me', grouped.reacted_by_me
+               )
+               ORDER BY grouped.count DESC, grouped.reaction ASC
+             ) AS reactions
+           FROM (
+             SELECT
+               message_id,
+               reaction,
+               COUNT(*)::int AS count,
+               BOOL_OR(user_id = $3) AS reacted_by_me
+             FROM chat_message_reactions
+             WHERE message_id IN (SELECT id FROM page)
+             GROUP BY message_id, reaction
+           ) grouped
+           GROUP BY grouped.message_id
+         ),
+         latest_polls AS (
+           SELECT DISTINCT ON (p.message_id)
+             p.message_id,
+             jsonb_build_object(
+               'message_id', p.message_id,
+               'id', p.id,
+               'channel_id', p.channel_id,
+               'question', p.question,
+               'allow_multiple', p.allow_multiple,
+               'status', p.status,
+               'closes_at', p.closes_at,
+               'closed_at', p.closed_at,
+               'created_at', p.created_at,
+               'updated_at', p.updated_at,
+               'total_votes', COALESCE(v.total_votes, 0)::int
+             ) AS poll_summary
+           FROM chat_polls p
+           LEFT JOIN LATERAL (
+             SELECT COUNT(*)::int AS total_votes
+             FROM chat_poll_votes pv
+             WHERE pv.poll_id = p.id
+           ) v ON TRUE
+           WHERE p.message_id IN (SELECT id FROM page)
+           ORDER BY p.message_id, p.created_at DESC
+         )
+         SELECT
+           msg.*,
+           CASE
+             WHEN au.status = 'active'
+               AND COALESCE(au.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
+             THEN pp.username
+             ELSE NULL
+           END AS sender_username,
+           CASE
+             WHEN au.status = 'active'
+               AND COALESCE(au.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
+             THEN COALESCE(pp.display_name, au.display_name, INITCAP(${safeAccountLabelSql("au")}))
+             ELSE NULL
+           END AS sender_display_name,
+           CASE WHEN reply.status = 'deleted' THEN 'This message was deleted.' ELSE reply.body END AS reply_to_body,
+           reply.status AS reply_to_status,
+           reply.sender_user_id AS reply_to_sender_user_id,
+           COALESCE(reply_profile.display_name, reply_profile.username, reply_user.display_name, INITCAP(${safeAccountLabelSql("reply_user")}), CASE WHEN reply.id IS NULL THEN NULL ELSE 'Skillsroom player' END) AS reply_to_sender_label,
+           COALESCE(attachments.attachment_count, 0)::int AS attachment_count,
+           attachments.attachment_preview,
+           COALESCE(thread_counts.thread_reply_count, 0)::int AS thread_reply_count,
+           (bookmarks.message_id IS NOT NULL) AS bookmarked_by_me,
+           COALESCE(reaction_summary.reactions, '[]'::jsonb) AS reactions,
+           latest_polls.poll_summary,
+           pin.pinned_at,
+           pin.pinned_by_user_id
+         FROM page msg
+         LEFT JOIN app_users au ON au.id = msg.sender_user_id
+         LEFT JOIN player_profiles pp ON pp.user_id = msg.sender_user_id
+         LEFT JOIN chat_messages reply ON reply.id = msg.reply_to_message_id
+         LEFT JOIN app_users reply_user ON reply_user.id = reply.sender_user_id
+         LEFT JOIN player_profiles reply_profile
+           ON reply_profile.user_id = reply.sender_user_id
+          AND reply_user.status = 'active'
+          AND COALESCE(reply_user.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
+         LEFT JOIN chat_pinned_messages pin
+           ON pin.message_id = msg.id
+          AND pin.channel_id = msg.channel_id
+          AND pin.unpinned_at IS NULL
+          AND (pin.expires_at IS NULL OR pin.expires_at > NOW())
+         LEFT JOIN attachments ON attachments.message_id = msg.id
+         LEFT JOIN thread_counts ON thread_counts.message_id = msg.id
+         LEFT JOIN bookmarks ON bookmarks.message_id = msg.id
+         LEFT JOIN reaction_summary ON reaction_summary.message_id = msg.id
+         LEFT JOIN latest_polls ON latest_polls.message_id = msg.id
+         ORDER BY msg.created_at DESC, msg.id DESC`,
+        [
+          input.channelId,
+          input.query?.trim() ?? null,
+          input.viewerUserId,
+          input.cursorCreatedAt ?? null,
+          input.cursorId ?? null,
+          input.limit
+        ]
+      );
+      return result.rows;
+    }
+
+    const result = await db.query<ChatLightweightMessage>(
+      `WITH page AS (
+         SELECT
+           msg.*,
+           pin.pinned_at,
+           pin.pinned_by_user_id
+         FROM chat_messages msg
+         LEFT JOIN player_profiles pp ON pp.user_id = msg.sender_user_id
+         LEFT JOIN chat_pinned_messages pin
+           ON pin.message_id = msg.id
+          AND pin.channel_id = msg.channel_id
+          AND pin.unpinned_at IS NULL
+          AND (pin.expires_at IS NULL OR pin.expires_at > NOW())
+         WHERE msg.channel_id = $1
+           AND msg.status = 'visible'
+           AND ($2::text IS NULL OR msg.search_vector @@ websearch_to_tsquery('simple', $2))
+           AND ($3::text IS NULL OR msg.sender_user_id = $3 OR LOWER(pp.username) = LOWER($3))
+           AND ($4::timestamptz IS NULL OR msg.created_at >= $4)
+           AND ($5::timestamptz IS NULL OR msg.created_at < $5)
+           AND ($6::text IS NULL
+             OR ($6 = 'any' AND EXISTS (SELECT 1 FROM chat_message_mentions mention WHERE mention.message_id = msg.id))
+             OR ($6 = 'me' AND EXISTS (
+               SELECT 1 FROM chat_message_mentions mention
+               WHERE mention.message_id = msg.id AND mention.mentioned_user_id = $7
+             )))
+           AND ($8::boolean IS NULL OR $8 = FALSE OR msg.link_preview ? 'url')
+           AND ($9::boolean IS NULL OR $9 = FALSE OR pin.pinned_at IS NOT NULL)
+           AND ($10::timestamptz IS NULL OR (msg.created_at, msg.id) < ($10::timestamptz, $11::uuid))
+         ORDER BY msg.created_at DESC, msg.id DESC
+         LIMIT $12
+       ),
+       attachments AS (
+         SELECT
+           attachment.message_id,
+           COUNT(*)::int AS attachment_count,
+           (jsonb_agg(
+             jsonb_build_object(
+               'id', attachment.id,
+               'attachment_type', attachment.attachment_type,
+               'status', attachment.status,
+               'mime_type', attachment.mime_type,
+               'byte_size', attachment.byte_size,
+               'width', attachment.width,
+               'height', attachment.height,
+               'original_name', attachment.original_name,
+               'alt_text', attachment.alt_text,
+               'created_at', attachment.created_at
+             )
+             ORDER BY attachment.created_at ASC, attachment.id ASC
+           )->0) AS attachment_preview
+         FROM chat_attachments attachment
+         WHERE attachment.message_id IN (SELECT id FROM page)
+           AND attachment.status IN ('ready', 'attached')
+         GROUP BY attachment.message_id
+       ),
+       thread_counts AS (
+         SELECT thread_root_message_id AS message_id, COUNT(*)::int AS thread_reply_count
+         FROM chat_messages
+         WHERE thread_root_message_id IN (SELECT id FROM page)
+           AND status IN ('visible', 'deleted')
+         GROUP BY thread_root_message_id
+       ),
+       bookmarks AS (
+         SELECT message_id
+         FROM chat_message_bookmarks
+         WHERE user_id = $7
+           AND message_id IN (SELECT id FROM page)
+       ),
+       reaction_summary AS (
+         SELECT
+           grouped.message_id,
+           jsonb_agg(
+             jsonb_build_object(
+               'reaction', grouped.reaction,
+               'count', grouped.count,
+               'reacted_by_me', grouped.reacted_by_me
+             )
+             ORDER BY grouped.count DESC, grouped.reaction ASC
+           ) AS reactions
+         FROM (
+           SELECT
+             message_id,
+             reaction,
+             COUNT(*)::int AS count,
+             BOOL_OR(user_id = $7) AS reacted_by_me
+           FROM chat_message_reactions
+           WHERE message_id IN (SELECT id FROM page)
+           GROUP BY message_id, reaction
+         ) grouped
+         GROUP BY grouped.message_id
+       ),
+       latest_polls AS (
+         SELECT DISTINCT ON (p.message_id)
+           p.message_id,
+           jsonb_build_object(
+             'message_id', p.message_id,
+             'id', p.id,
+             'channel_id', p.channel_id,
+             'question', p.question,
+             'allow_multiple', p.allow_multiple,
+             'status', p.status,
+             'closes_at', p.closes_at,
+             'closed_at', p.closed_at,
+             'created_at', p.created_at,
+             'updated_at', p.updated_at,
+             'total_votes', COALESCE(v.total_votes, 0)::int
+           ) AS poll_summary
+         FROM chat_polls p
+         LEFT JOIN LATERAL (
+           SELECT COUNT(*)::int AS total_votes
+           FROM chat_poll_votes pv
+           WHERE pv.poll_id = p.id
+         ) v ON TRUE
+         WHERE p.message_id IN (SELECT id FROM page)
+         ORDER BY p.message_id, p.created_at DESC
+       )
+       SELECT
          msg.*,
          CASE
            WHEN au.status = 'active'
@@ -774,10 +1298,15 @@ export const communityMessagingQueries = {
          reply.status AS reply_to_status,
          reply.sender_user_id AS reply_to_sender_user_id,
          COALESCE(reply_profile.display_name, reply_profile.username, reply_user.display_name, INITCAP(${safeAccountLabelSql("reply_user")}), CASE WHEN reply.id IS NULL THEN NULL ELSE 'Skillsroom player' END) AS reply_to_sender_label,
+         COALESCE(attachments.attachment_count, 0)::int AS attachment_count,
+         attachments.attachment_preview,
+         COALESCE(thread_counts.thread_reply_count, 0)::int AS thread_reply_count,
+         (bookmarks.message_id IS NOT NULL) AS bookmarked_by_me,
          COALESCE(reaction_summary.reactions, '[]'::jsonb) AS reactions,
-         pin.pinned_at,
-         pin.pinned_by_user_id
-       FROM chat_messages msg
+         latest_polls.poll_summary,
+         msg.pinned_at,
+         msg.pinned_by_user_id
+       FROM page msg
        LEFT JOIN app_users au ON au.id = msg.sender_user_id
        LEFT JOIN player_profiles pp ON pp.user_id = msg.sender_user_id
        LEFT JOIN chat_messages reply ON reply.id = msg.reply_to_message_id
@@ -786,43 +1315,12 @@ export const communityMessagingQueries = {
          ON reply_profile.user_id = reply.sender_user_id
         AND reply_user.status = 'active'
         AND COALESCE(reply_user.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
-       LEFT JOIN LATERAL (
-         SELECT jsonb_agg(
-           jsonb_build_object(
-             'reaction', grouped.reaction,
-             'count', grouped.count,
-             'reacted_by_me', grouped.reacted_by_me
-           ) ORDER BY grouped.count DESC, grouped.reaction ASC
-         ) AS reactions
-         FROM (
-           SELECT reaction, COUNT(*)::int AS count, BOOL_OR(user_id = $13) AS reacted_by_me
-           FROM chat_message_reactions
-           WHERE message_id = msg.id
-           GROUP BY reaction
-         ) grouped
-       ) reaction_summary ON TRUE
-       LEFT JOIN chat_pinned_messages pin
-         ON pin.message_id = msg.id
-        AND pin.channel_id = msg.channel_id
-        AND pin.unpinned_at IS NULL
-        AND (pin.expires_at IS NULL OR pin.expires_at > NOW())
-       WHERE msg.channel_id = $1
-         AND msg.status = 'visible'
-         AND ($2::text IS NULL OR msg.search_vector @@ websearch_to_tsquery('simple', $2) OR msg.body ILIKE '%' || $2 || '%')
-         AND ($3::text IS NULL OR msg.sender_user_id = $3 OR LOWER(pp.username) = LOWER($3))
-         AND ($4::timestamptz IS NULL OR msg.created_at >= $4)
-         AND ($5::timestamptz IS NULL OR msg.created_at < $5)
-         AND ($6::text IS NULL
-           OR ($6 = 'any' AND EXISTS (SELECT 1 FROM chat_message_mentions mention WHERE mention.message_id = msg.id))
-           OR ($6 = 'me' AND EXISTS (
-             SELECT 1 FROM chat_message_mentions mention
-             WHERE mention.message_id = msg.id AND mention.mentioned_user_id = $7
-           )))
-         AND ($8::boolean IS NULL OR $8 = FALSE OR msg.link_preview ? 'url')
-         AND ($9::boolean IS NULL OR $9 = FALSE OR pin.id IS NOT NULL)
-         AND ($10::timestamptz IS NULL OR (msg.created_at, msg.id) < ($10::timestamptz, $11::uuid))
-       ORDER BY msg.created_at DESC, msg.id DESC
-       LIMIT $12`,
+       LEFT JOIN attachments ON attachments.message_id = msg.id
+       LEFT JOIN thread_counts ON thread_counts.message_id = msg.id
+       LEFT JOIN bookmarks ON bookmarks.message_id = msg.id
+       LEFT JOIN reaction_summary ON reaction_summary.message_id = msg.id
+       LEFT JOIN latest_polls ON latest_polls.message_id = msg.id
+       ORDER BY msg.created_at DESC, msg.id DESC`,
       [
         input.channelId,
         input.query ?? null,
@@ -835,8 +1333,7 @@ export const communityMessagingQueries = {
         input.pinned ?? null,
         input.cursorCreatedAt ?? null,
         input.cursorId ?? null,
-        input.limit,
-        input.viewerUserId
+        input.limit
       ]
     );
     return result.rows;
@@ -897,6 +1394,68 @@ export const communityMessagingQueries = {
       [messageId]
     );
     return result.rows[0] ?? null;
+  },
+
+  findMessageForReaction: async (input: { channelId: string; messageId: string }, db: Queryable = dbPool): Promise<ChatMessage | null> => {
+    const result = await db.query<ChatMessage>(
+      `SELECT
+         msg.*,
+         CASE
+           WHEN au.status = 'active'
+             AND COALESCE(au.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
+           THEN pp.username
+           ELSE NULL
+         END AS sender_username,
+         CASE
+           WHEN au.status = 'active'
+             AND COALESCE(au.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
+           THEN COALESCE(pp.display_name, au.display_name, INITCAP(${safeAccountLabelSql("au")}))
+           ELSE NULL
+         END AS sender_display_name,
+         CASE WHEN reply.status = 'deleted' THEN 'This message was deleted.' ELSE reply.body END AS reply_to_body,
+         reply.status AS reply_to_status,
+         reply.sender_user_id AS reply_to_sender_user_id,
+         COALESCE(reply_profile.display_name, reply_profile.username, reply_user.display_name, INITCAP(${safeAccountLabelSql("reply_user")}), CASE WHEN reply.id IS NULL THEN NULL ELSE 'Skillsroom player' END) AS reply_to_sender_label,
+         '[]'::jsonb AS reactions,
+         pin.pinned_at,
+         pin.pinned_by_user_id
+       FROM chat_messages msg
+       LEFT JOIN app_users au ON au.id = msg.sender_user_id
+       LEFT JOIN player_profiles pp ON pp.user_id = msg.sender_user_id
+       LEFT JOIN chat_messages reply
+         ON reply.id = msg.reply_to_message_id
+       LEFT JOIN app_users reply_user ON reply_user.id = reply.sender_user_id
+       LEFT JOIN player_profiles reply_profile
+         ON reply_profile.user_id = reply.sender_user_id
+        AND reply_user.status = 'active'
+        AND COALESCE(reply_user.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
+       LEFT JOIN chat_pinned_messages pin
+         ON pin.message_id = msg.id
+        AND pin.channel_id = msg.channel_id
+        AND pin.unpinned_at IS NULL
+        AND (pin.expires_at IS NULL OR pin.expires_at > NOW())
+       WHERE msg.channel_id = $1
+         AND msg.id = $2
+       LIMIT 1`,
+      [input.channelId, input.messageId]
+    );
+    return result.rows[0] ?? null;
+  },
+
+  findThreadRootIdForMessage: async (
+    input: { channelId: string; messageId: string },
+    db: Queryable = dbPool
+  ): Promise<string | null> => {
+    const result = await db.query<{ root_id: string }>(
+      `SELECT COALESCE(thread_root_message_id, id) AS root_id
+       FROM chat_messages
+       WHERE channel_id = $1
+         AND id = $2
+         AND status IN ('visible', 'deleted')
+       LIMIT 1`,
+      [input.channelId, input.messageId]
+    );
+    return result.rows[0]?.root_id ?? null;
   },
 
   findMessageByClientId: async (
@@ -964,6 +1523,157 @@ export const communityMessagingQueries = {
       [input.channelId, input.senderUserId, input.since]
     );
     return Number(result.rows[0]?.count ?? 0);
+  },
+
+  messageSendPressure: async (
+    input: {
+      channelId: string;
+      senderUserId: string;
+      bodyHash?: string | null;
+      duplicateSince: Date;
+      burstSince: Date;
+      hasUrl: boolean;
+      urlSince: Date;
+    },
+    db: Queryable = dbPool
+  ): Promise<ChatMessageSendPressure> => {
+    const result = await db.query<{
+      duplicate_exists: boolean;
+      recent_count: number;
+      recent_url_count: number;
+    }>(
+      `SELECT
+         EXISTS (
+           SELECT 1
+           FROM chat_messages
+           WHERE channel_id = $1
+             AND sender_user_id = $2
+             AND status = 'visible'
+             AND created_at >= $4
+             AND $3::text IS NOT NULL
+             AND body_hash = $3
+           LIMIT 1
+         ) AS duplicate_exists,
+         (
+           SELECT COUNT(*)::int
+           FROM chat_messages
+           WHERE channel_id = $1
+             AND sender_user_id = $2
+             AND status = 'visible'
+             AND created_at >= $5
+         ) AS recent_count,
+         CASE WHEN $6::boolean THEN (
+           SELECT COUNT(*)::int
+           FROM chat_messages
+           WHERE channel_id = $1
+             AND sender_user_id = $2
+             AND status = 'visible'
+             AND created_at >= $7
+             AND body ~* '(https?://|www\\.|\\.com|\\.gg|\\.io|\\.xyz)'
+         ) ELSE 0 END AS recent_url_count`,
+      [
+        input.channelId,
+        input.senderUserId,
+        input.bodyHash ?? null,
+        input.duplicateSince,
+        input.burstSince,
+        input.hasUrl,
+        input.urlSince
+      ]
+    );
+    return result.rows[0] ?? { duplicate_exists: false, recent_count: 0, recent_url_count: 0 };
+  },
+
+  messageSendPreflight: async (
+    input: {
+      channelIdOrSlug: string;
+      senderUserId: string;
+      bodyHash?: string | null;
+      duplicateSince: Date;
+      burstSince: Date;
+      hasUrl: boolean;
+      urlSince: Date;
+    },
+    db: Queryable = dbPool
+  ): Promise<ChatMessageSendPreflight | null> => {
+    const result = await db.query<ChatMessageSendPreflight>(
+      `SELECT
+         c.*,
+         m.id AS membership_id,
+         m.status AS membership_status,
+         m.role AS membership_role,
+         m.muted_until AS membership_muted_until,
+         u.status AS sender_account_status,
+         u.created_at AS sender_account_created_at,
+         u.email AS sender_email,
+         u.display_name AS sender_display_name,
+         pp.username AS sender_username,
+         pp.display_name AS sender_profile_display_name,
+         last_user_message.id AS last_user_message_id,
+         last_user_message.created_at AS last_user_message_created_at,
+         COALESCE(duplicate_check.exists, FALSE) AS duplicate_exists,
+         COALESCE(recent_count.count, 0)::int AS recent_count,
+         COALESCE(url_count.count, 0)::int AS recent_url_count
+       FROM chat_channels c
+       LEFT JOIN chat_memberships m
+         ON m.channel_id = c.id
+        AND m.user_id = $2
+       LEFT JOIN app_users u
+         ON u.id = $2
+       LEFT JOIN player_profiles pp
+         ON pp.user_id = $2
+       LEFT JOIN LATERAL (
+         SELECT msg.id, msg.created_at
+         FROM chat_messages msg
+         WHERE msg.channel_id = c.id
+           AND msg.sender_user_id = $2
+           AND msg.status = 'visible'
+         ORDER BY msg.created_at DESC
+         LIMIT 1
+       ) last_user_message ON TRUE
+       LEFT JOIN LATERAL (
+         SELECT TRUE AS exists
+         FROM chat_messages msg
+         WHERE msg.channel_id = c.id
+           AND msg.sender_user_id = $2
+           AND msg.status = 'visible'
+           AND msg.created_at >= $4
+           AND $3::text IS NOT NULL
+           AND msg.body_hash = $3
+         LIMIT 1
+       ) duplicate_check ON TRUE
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*)::int AS count
+         FROM chat_messages msg
+         WHERE msg.channel_id = c.id
+           AND msg.sender_user_id = $2
+           AND msg.status = 'visible'
+           AND msg.created_at >= $5
+       ) recent_count ON TRUE
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*)::int AS count
+         FROM chat_messages msg
+         WHERE $6::boolean
+           AND msg.channel_id = c.id
+           AND msg.sender_user_id = $2
+           AND msg.status = 'visible'
+           AND msg.created_at >= $7
+           AND msg.body ~* '(https?://|www\\.|\\.com|\\.gg|\\.io|\\.xyz)'
+       ) url_count ON TRUE
+       WHERE (c.id::text = $1 OR c.slug = $1)
+         AND c.channel_type IN ('lobby', 'game', 'group')
+       LIMIT 1`,
+      [
+        input.channelIdOrSlug,
+        input.senderUserId,
+        input.bodyHash ?? null,
+        input.duplicateSince,
+        input.burstSince,
+        input.hasUrl,
+        input.urlSince
+      ]
+    );
+    return result.rows[0] ?? null;
   },
 
   createMessage: async (
@@ -1043,14 +1753,13 @@ export const communityMessagingQueries = {
     db: Queryable = dbPool
   ): Promise<void> => {
     if (!input.mentions.length) return;
-    for (const mention of input.mentions) {
-      await db.query(
-        `INSERT INTO chat_message_mentions (message_id, mentioned_user_id, mention_text)
-         VALUES ($1, $2, $3)
-         ON CONFLICT (message_id, mentioned_user_id) DO NOTHING`,
-        [input.messageId, mention.userId, mention.text]
-      );
-    }
+    await db.query(
+      `INSERT INTO chat_message_mentions (message_id, mentioned_user_id, mention_text)
+       SELECT $1, mention.user_id, mention.text
+       FROM jsonb_to_recordset($2::jsonb) AS mention(user_id text, text text)
+       ON CONFLICT (message_id, mentioned_user_id) DO NOTHING`,
+      [input.messageId, JSON.stringify(input.mentions)]
+    );
   },
 
   replaceMentions: async (
@@ -1164,6 +1873,201 @@ export const communityMessagingQueries = {
       [input.messageId, input.userId, input.reaction, JSON.stringify(input.metadata ?? {})]
     );
     return { action: "added" };
+  },
+
+  toggleReactionWithSummary: async (
+    input: { messageId: string; userId: string; reaction: string; metadata?: JsonRecord },
+    db: Queryable = dbPool
+  ): Promise<{ action: "added" | "removed"; reactions: ChatMessageReactionSummary[] }> => {
+    const result = await db.query<{ action: "added" | "removed"; reactions: ChatMessageReactionSummary[] }>(
+      `WITH deleted AS (
+         DELETE FROM chat_message_reactions
+         WHERE message_id = $1 AND user_id = $2 AND reaction = $3
+         RETURNING 1
+       ),
+       inserted AS (
+         INSERT INTO chat_message_reactions (message_id, user_id, reaction, metadata)
+         SELECT $1, $2, $3, $4::jsonb
+         WHERE NOT EXISTS (SELECT 1 FROM deleted)
+         ON CONFLICT (message_id, user_id, reaction) DO NOTHING
+         RETURNING 1
+       ),
+       grouped AS (
+         SELECT
+           reaction,
+           COUNT(*)::int AS count,
+           BOOL_OR(user_id = $2) AS reacted_by_me
+         FROM chat_message_reactions
+         WHERE message_id = $1
+         GROUP BY reaction
+       )
+       SELECT
+         CASE
+           WHEN EXISTS (SELECT 1 FROM deleted) THEN 'removed'
+           WHEN EXISTS (SELECT 1 FROM inserted) THEN 'added'
+           ELSE 'added'
+         END AS action,
+         COALESCE(
+           jsonb_agg(
+             jsonb_build_object('reaction', reaction, 'count', count, 'reacted_by_me', reacted_by_me)
+             ORDER BY count DESC, reaction ASC
+           ) FILTER (WHERE reaction IS NOT NULL),
+           '[]'::jsonb
+         ) AS reactions
+       FROM grouped`,
+      [input.messageId, input.userId, input.reaction, JSON.stringify(input.metadata ?? {})]
+    );
+    return result.rows[0] ?? { action: "added", reactions: [] };
+  },
+
+  reactToMessageFast: async (
+    input: { channelId?: string | null; slug?: string | null; messageId: string; userId: string; reaction: string; metadata?: JsonRecord; operator?: boolean },
+    db: Queryable = dbPool
+  ): Promise<{ channel: ChatChannelAccess; message: ChatMessage; action: "added" | "removed"; reactions: ChatMessageReactionSummary[] } | null> => {
+    const byId = Boolean(input.channelId);
+    const result = await db.query<{
+      channel: ChatChannelAccess;
+      message: ChatMessage;
+      action: "added" | "removed";
+      reactions: ChatMessageReactionSummary[];
+    }>(
+      `WITH channel_access AS (
+         SELECT
+           c.*,
+           m.id AS membership_id,
+           m.status AS membership_status,
+           m.role AS membership_role,
+           m.muted_until AS membership_muted_until,
+           m.last_read_at AS membership_last_read_at,
+           m.last_seen_at AS membership_last_seen_at,
+           m.notification_level AS membership_notification_level,
+           m.dm_notification_level AS membership_dm_notification_level,
+           m.push_enabled AS membership_push_enabled
+         FROM chat_channels c
+         LEFT JOIN chat_memberships m
+           ON m.channel_id = c.id
+          AND m.user_id = $2
+         WHERE ${byId ? "c.id = $1::uuid" : "c.slug = $1"}
+           AND c.status <> 'archived'
+           AND (
+             $6::boolean
+             OR c.visibility = 'public'
+             OR c.channel_type IN ('lobby', 'game', 'group')
+             OR m.status IN ('active', 'muted')
+           )
+         LIMIT 1
+       ),
+       target_message AS (
+         SELECT
+           msg.*,
+           CASE
+             WHEN au.status = 'active'
+               AND COALESCE(au.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
+             THEN pp.username
+             ELSE NULL
+           END AS sender_username,
+           CASE
+             WHEN au.status = 'active'
+               AND COALESCE(au.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
+             THEN COALESCE(pp.display_name, au.display_name, INITCAP(${safeAccountLabelSql("au")}))
+             ELSE NULL
+           END AS sender_display_name,
+           CASE WHEN reply.status = 'deleted' THEN 'This message was deleted.' ELSE reply.body END AS reply_to_body,
+           reply.status AS reply_to_status,
+           reply.sender_user_id AS reply_to_sender_user_id,
+           COALESCE(reply_profile.display_name, reply_profile.username, reply_user.display_name, INITCAP(${safeAccountLabelSql("reply_user")}), CASE WHEN reply.id IS NULL THEN NULL ELSE 'Skillsroom player' END) AS reply_to_sender_label,
+           '[]'::jsonb AS reactions,
+           pin.pinned_at,
+           pin.pinned_by_user_id
+         FROM chat_messages msg
+         INNER JOIN channel_access channel ON channel.id = msg.channel_id
+         LEFT JOIN app_users au ON au.id = msg.sender_user_id
+         LEFT JOIN player_profiles pp ON pp.user_id = msg.sender_user_id
+         LEFT JOIN chat_messages reply
+           ON reply.id = msg.reply_to_message_id
+         LEFT JOIN app_users reply_user ON reply_user.id = reply.sender_user_id
+         LEFT JOIN player_profiles reply_profile
+           ON reply_profile.user_id = reply.sender_user_id
+          AND reply_user.status = 'active'
+          AND COALESCE(reply_user.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
+         LEFT JOIN chat_pinned_messages pin
+           ON pin.message_id = msg.id
+          AND pin.channel_id = msg.channel_id
+          AND pin.unpinned_at IS NULL
+          AND (pin.expires_at IS NULL OR pin.expires_at > NOW())
+         WHERE msg.id = $3
+           AND msg.status = 'visible'
+         LIMIT 1
+       ),
+       deleted AS (
+         DELETE FROM chat_message_reactions
+         WHERE message_id = (SELECT id FROM target_message) AND user_id = $2 AND reaction = $4
+         RETURNING 1
+       ),
+       inserted AS (
+         INSERT INTO chat_message_reactions (message_id, user_id, reaction, metadata)
+         SELECT id, $2, $4, $5::jsonb
+         FROM target_message
+         WHERE NOT EXISTS (SELECT 1 FROM deleted)
+         ON CONFLICT (message_id, user_id, reaction) DO NOTHING
+         RETURNING 1
+       ),
+       grouped AS (
+         SELECT
+           reaction,
+           COUNT(*)::int AS count,
+           BOOL_OR(user_id = $2) AS reacted_by_me
+         FROM chat_message_reactions
+         WHERE message_id = (SELECT id FROM target_message)
+         GROUP BY reaction
+       )
+       SELECT
+         (SELECT to_jsonb(channel_access) FROM channel_access) AS channel,
+         (SELECT to_jsonb(target_message) FROM target_message) AS message,
+         CASE
+           WHEN EXISTS (SELECT 1 FROM deleted) THEN 'removed'
+           WHEN EXISTS (SELECT 1 FROM inserted) THEN 'added'
+           ELSE 'added'
+         END AS action,
+         COALESCE(
+           jsonb_agg(
+             jsonb_build_object('reaction', reaction, 'count', count, 'reacted_by_me', reacted_by_me)
+             ORDER BY count DESC, reaction ASC
+           ) FILTER (WHERE reaction IS NOT NULL),
+           '[]'::jsonb
+         ) AS reactions
+       FROM grouped`,
+      [
+        byId ? input.channelId : input.slug,
+        input.userId,
+        input.messageId,
+        input.reaction,
+        JSON.stringify(input.metadata ?? {}),
+        Boolean(input.operator)
+      ]
+    );
+    const row = result.rows[0];
+    if (!row?.channel || !row.message) return null;
+    return row;
+  },
+
+  reactionSummaryForMessage: async (
+    messageId: string,
+    viewerUserId: string,
+    db: Queryable = dbPool
+  ): Promise<ChatMessageReactionSummary[]> => {
+    const result = await db.query<ChatMessageReactionSummary>(
+      `SELECT
+         reaction,
+         COUNT(*)::int AS count,
+         BOOL_OR(user_id = $2) AS reacted_by_me
+       FROM chat_message_reactions
+       WHERE message_id = $1
+       GROUP BY reaction
+       ORDER BY count DESC, reaction ASC`,
+      [messageId, viewerUserId]
+    );
+    return result.rows;
   },
 
   pinMessage: async (
@@ -1324,14 +2228,6 @@ export const communityMessagingQueries = {
       [input.channelId, input.userId, input.typingUntil]
     );
 
-    await db.query(
-      `UPDATE chat_memberships
-       SET last_seen_at = NOW(),
-           updated_at = NOW()
-       WHERE channel_id = $1 AND user_id = $2`,
-      [input.channelId, input.userId]
-    );
-
     const row = result.rows[0];
     if (!row) throw new Error("Chat typing update failed.");
     return row;
@@ -1363,6 +2259,22 @@ export const communityMessagingQueries = {
       [channelId]
     );
     return result.rows;
+  },
+
+  presenceCounts: async (
+    channelId: string,
+    db: Queryable = dbPool
+  ): Promise<{ online_count: number; online_user_ids: string[] }> => {
+    const result = await db.query<{ online_count: number; online_user_ids: string[] }>(
+      `SELECT
+         COUNT(*)::int AS online_count,
+         COALESCE(array_agg(user_id::text), ARRAY[]::text[]) AS online_user_ids
+       FROM chat_presence
+       WHERE channel_id = $1
+         AND last_seen_at >= NOW() - INTERVAL '90 seconds'`,
+      [channelId]
+    );
+    return result.rows[0] ?? { online_count: 0, online_user_ids: [] };
   },
 
   updateMessageStatus: async (
@@ -1913,21 +2825,262 @@ export const communityMessagingQueries = {
     return result.rows[0] ?? null;
   },
 
-  listThreadMessages: async (channelId: string, rootMessageId: string, viewerUserId: string, db: Queryable = dbPool) => {
-    const result = await db.query<{ id: string }>(
-      `SELECT id FROM chat_messages
-       WHERE channel_id = $1
-         AND status IN ('visible', 'deleted')
-         AND (id = $2 OR thread_root_message_id = $2)
-       ORDER BY created_at ASC, id ASC`,
-      [channelId, rootMessageId]
+  listThreadMessagesForMessage: async (
+    channelId: string,
+    messageId: string,
+    viewerUserId: string,
+    db: Queryable = dbPool,
+    options?: { cursorCreatedAt?: string | null; cursorId?: string | null; limit?: number | null }
+  ): Promise<{ rootId: string | null; messages: ChatMessage[]; hasOlder?: boolean }> => {
+    const replyLimit = options?.limit ? options.limit + 2 : null;
+    const result = await db.query<ChatMessage & { thread_query_root_id: string }>(
+      `WITH target AS (
+         SELECT COALESCE(thread_root_message_id, id) AS root_id
+         FROM chat_messages
+         WHERE channel_id = $1
+           AND id = $2
+           AND status IN ('visible', 'deleted')
+         LIMIT 1
+       ),
+       selected_messages AS (
+         SELECT msg.*
+         FROM chat_messages msg
+         INNER JOIN target ON TRUE
+         WHERE msg.channel_id = $1
+           AND msg.status IN ('visible', 'deleted')
+           AND (
+             $4::int IS NULL
+             OR msg.id = target.root_id
+             OR (
+               msg.thread_root_message_id = target.root_id
+               AND (
+                 $5::timestamptz IS NULL
+                 OR (msg.created_at, msg.id) < ($5::timestamptz, $6::uuid)
+               )
+             )
+           )
+         ORDER BY
+           CASE WHEN msg.id = target.root_id THEN 0 ELSE 1 END ASC,
+           CASE WHEN $4::int IS NULL THEN msg.created_at END ASC,
+           CASE WHEN $4::int IS NULL THEN msg.id END ASC,
+           CASE WHEN $4::int IS NOT NULL AND msg.id <> target.root_id THEN msg.created_at END DESC,
+           CASE WHEN $4::int IS NOT NULL AND msg.id <> target.root_id THEN msg.id END DESC
+         LIMIT COALESCE($4::int, 2147483647)
+       ),
+       reaction_summary AS (
+         SELECT
+           grouped.message_id,
+           jsonb_agg(
+             jsonb_build_object(
+               'reaction', grouped.reaction,
+               'count', grouped.count,
+               'reacted_by_me', grouped.reacted_by_me
+             )
+             ORDER BY grouped.count DESC, grouped.reaction ASC
+           ) AS reactions
+         FROM (
+           SELECT
+             message_id,
+             reaction,
+             COUNT(*)::int AS count,
+             BOOL_OR(user_id = $3) AS reacted_by_me
+           FROM chat_message_reactions
+           WHERE message_id IN (SELECT id FROM selected_messages)
+           GROUP BY message_id, reaction
+         ) grouped
+         GROUP BY grouped.message_id
+       ),
+       attachments AS (
+         SELECT
+           attachment.message_id,
+           COUNT(*)::int AS attachment_count,
+           (jsonb_agg(
+             jsonb_build_object(
+               'id', attachment.id,
+               'attachment_type', attachment.attachment_type,
+               'status', attachment.status,
+               'mime_type', attachment.mime_type,
+               'byte_size', attachment.byte_size,
+               'width', attachment.width,
+               'height', attachment.height,
+               'original_name', attachment.original_name,
+               'alt_text', attachment.alt_text,
+               'created_at', attachment.created_at
+             )
+             ORDER BY attachment.created_at ASC, attachment.id ASC
+           )->0) AS attachment_preview
+         FROM chat_attachments attachment
+         WHERE attachment.message_id IN (SELECT id FROM selected_messages)
+           AND attachment.status IN ('ready', 'attached')
+         GROUP BY attachment.message_id
+       ),
+       thread_counts AS (
+         SELECT thread_root_message_id AS message_id, COUNT(*)::int AS thread_reply_count
+         FROM chat_messages
+         WHERE thread_root_message_id IN (SELECT id FROM selected_messages)
+           AND status IN ('visible', 'deleted')
+         GROUP BY thread_root_message_id
+       ),
+       bookmarks AS (
+         SELECT message_id
+         FROM chat_message_bookmarks
+         WHERE user_id = $3
+           AND message_id IN (SELECT id FROM selected_messages)
+       ),
+       latest_polls AS (
+         SELECT DISTINCT ON (p.message_id)
+           p.message_id,
+           jsonb_build_object(
+             'message_id', p.message_id,
+             'id', p.id,
+             'channel_id', p.channel_id,
+             'question', p.question,
+             'allow_multiple', p.allow_multiple,
+             'status', p.status,
+             'closes_at', p.closes_at,
+             'closed_at', p.closed_at,
+             'created_at', p.created_at,
+             'updated_at', p.updated_at,
+             'total_votes', COALESCE(v.total_votes, 0)::int
+           ) AS poll_summary
+         FROM chat_polls p
+         LEFT JOIN LATERAL (
+           SELECT COUNT(*)::int AS total_votes
+           FROM chat_poll_votes pv
+           WHERE pv.poll_id = p.id
+         ) v ON TRUE
+         WHERE p.message_id IN (SELECT id FROM selected_messages)
+         ORDER BY p.message_id, p.created_at DESC
+       )
+       SELECT
+         target.root_id AS thread_query_root_id,
+         msg.*,
+         CASE
+           WHEN au.status = 'active'
+             AND COALESCE(au.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
+           THEN pp.username
+           ELSE NULL
+         END AS sender_username,
+         CASE
+           WHEN au.status = 'active'
+             AND COALESCE(au.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
+           THEN COALESCE(pp.display_name, au.display_name, INITCAP(${safeAccountLabelSql("au")}))
+           ELSE NULL
+         END AS sender_display_name,
+         CASE WHEN reply.status = 'deleted' THEN 'This message was deleted.' ELSE reply.body END AS reply_to_body,
+         reply.status AS reply_to_status,
+         reply.sender_user_id AS reply_to_sender_user_id,
+         COALESCE(reply_profile.display_name, reply_profile.username, reply_user.display_name, INITCAP(${safeAccountLabelSql("reply_user")}), CASE WHEN reply.id IS NULL THEN NULL ELSE 'Skillsroom player' END) AS reply_to_sender_label,
+         COALESCE(reaction_summary.reactions, '[]'::jsonb) AS reactions,
+         COALESCE(attachments.attachment_count, 0)::int AS attachment_count,
+         attachments.attachment_preview,
+         COALESCE(thread_counts.thread_reply_count, 0)::int AS thread_reply_count,
+         (bookmarks.message_id IS NOT NULL) AS bookmarked_by_me,
+         latest_polls.poll_summary,
+         pin.pinned_at,
+         pin.pinned_by_user_id
+       FROM selected_messages msg
+       LEFT JOIN app_users au ON au.id = msg.sender_user_id
+       LEFT JOIN player_profiles pp ON pp.user_id = msg.sender_user_id
+       LEFT JOIN chat_messages reply
+         ON reply.id = msg.reply_to_message_id
+       LEFT JOIN app_users reply_user ON reply_user.id = reply.sender_user_id
+       LEFT JOIN player_profiles reply_profile
+         ON reply_profile.user_id = reply.sender_user_id
+        AND reply_user.status = 'active'
+        AND COALESCE(reply_user.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
+       LEFT JOIN reaction_summary ON reaction_summary.message_id = msg.id
+       LEFT JOIN attachments ON attachments.message_id = msg.id
+       LEFT JOIN thread_counts ON thread_counts.message_id = msg.id
+       LEFT JOIN bookmarks ON bookmarks.message_id = msg.id
+       LEFT JOIN latest_polls ON latest_polls.message_id = msg.id
+       LEFT JOIN chat_pinned_messages pin
+         ON pin.message_id = msg.id
+        AND pin.channel_id = msg.channel_id
+        AND pin.unpinned_at IS NULL
+        AND (pin.expires_at IS NULL OR pin.expires_at > NOW())
+       INNER JOIN target ON TRUE
+       ORDER BY msg.created_at ASC, msg.id ASC`,
+      [channelId, messageId, viewerUserId, replyLimit, options?.cursorCreatedAt ?? null, options?.cursorId ?? null]
     );
-    const messages: ChatMessage[] = [];
-    for (const row of result.rows) {
-      const message = await communityMessagingQueries.findMessageById(row.id, db);
-      if (message) messages.push(message);
-    }
-    return messages;
+    const rootId = result.rows[0]?.thread_query_root_id ?? null;
+    const messages = result.rows.map(({ thread_query_root_id: _rootId, ...message }) => message);
+    if (!options?.limit) return { rootId, messages };
+    const replyMessages = messages.filter((message) => message.thread_root_message_id === rootId);
+    const hasOlder = replyMessages.length > options.limit;
+    if (!hasOlder) return { rootId, messages, hasOlder };
+    const visibleReplyIds = new Set(replyMessages.slice(-options.limit).map((message) => message.id));
+    return {
+      rootId,
+      messages: messages.filter((message) => message.id === rootId || visibleReplyIds.has(message.id)),
+      hasOlder
+    };
+  },
+
+  listThreadMessages: async (channelId: string, rootMessageId: string, viewerUserId: string, db: Queryable = dbPool) => {
+    const result = await db.query<ChatMessage>(
+      `SELECT
+         msg.*,
+         CASE
+           WHEN au.status = 'active'
+             AND COALESCE(au.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
+           THEN pp.username
+           ELSE NULL
+         END AS sender_username,
+         CASE
+           WHEN au.status = 'active'
+             AND COALESCE(au.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
+           THEN COALESCE(pp.display_name, au.display_name, INITCAP(${safeAccountLabelSql("au")}))
+           ELSE NULL
+         END AS sender_display_name,
+         CASE WHEN reply.status = 'deleted' THEN 'This message was deleted.' ELSE reply.body END AS reply_to_body,
+         reply.status AS reply_to_status,
+         reply.sender_user_id AS reply_to_sender_user_id,
+         COALESCE(reply_profile.display_name, reply_profile.username, reply_user.display_name, INITCAP(${safeAccountLabelSql("reply_user")}), CASE WHEN reply.id IS NULL THEN NULL ELSE 'Skillsroom player' END) AS reply_to_sender_label,
+         COALESCE(reaction_summary.reactions, '[]'::jsonb) AS reactions,
+         pin.pinned_at,
+         pin.pinned_by_user_id
+       FROM chat_messages msg
+       LEFT JOIN app_users au ON au.id = msg.sender_user_id
+       LEFT JOIN player_profiles pp ON pp.user_id = msg.sender_user_id
+       LEFT JOIN chat_messages reply
+         ON reply.id = msg.reply_to_message_id
+       LEFT JOIN app_users reply_user ON reply_user.id = reply.sender_user_id
+       LEFT JOIN player_profiles reply_profile
+         ON reply_profile.user_id = reply.sender_user_id
+        AND reply_user.status = 'active'
+        AND COALESCE(reply_user.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
+       LEFT JOIN LATERAL (
+         SELECT jsonb_agg(
+           jsonb_build_object(
+             'reaction', grouped.reaction,
+             'count', grouped.count,
+             'reacted_by_me', grouped.reacted_by_me
+           )
+           ORDER BY grouped.count DESC, grouped.reaction ASC
+         ) AS reactions
+         FROM (
+           SELECT
+             reaction,
+             COUNT(*)::int AS count,
+             BOOL_OR(user_id = $3) AS reacted_by_me
+           FROM chat_message_reactions
+           WHERE message_id = msg.id
+           GROUP BY reaction
+         ) grouped
+       ) reaction_summary ON TRUE
+       LEFT JOIN chat_pinned_messages pin
+         ON pin.message_id = msg.id
+        AND pin.channel_id = msg.channel_id
+        AND pin.unpinned_at IS NULL
+        AND (pin.expires_at IS NULL OR pin.expires_at > NOW())
+       WHERE msg.channel_id = $1
+         AND msg.status IN ('visible', 'deleted')
+         AND (msg.id = $2 OR msg.thread_root_message_id = $2)
+       ORDER BY msg.created_at ASC, msg.id ASC`,
+      [channelId, rootMessageId, viewerUserId]
+    );
+    return result.rows;
   },
 
   threadReplyCounts: async (messageIds: string[], db: Queryable = dbPool) => {
@@ -1942,6 +3095,156 @@ export const communityMessagingQueries = {
     return new Map(result.rows.map((row) => [row.root_id, row.count]));
   },
 
+  messageListSummariesForMessages: async (messageIds: string[], viewerUserId?: string | null, db: Queryable = dbPool) => {
+    if (!messageIds.length) return new Map<string, ChatMessageListSummary>();
+    const result = await db.query<ChatMessageListSummary>(
+      `WITH ids AS (
+         SELECT unnest($1::uuid[]) AS id
+       )
+       SELECT
+         ids.id AS message_id,
+         COALESCE(attachments.attachment_count, 0)::int AS attachment_count,
+         attachments.attachment_preview,
+         COALESCE(thread_counts.thread_reply_count, 0)::int AS thread_reply_count,
+         (bookmark.message_id IS NOT NULL) AS bookmarked_by_me,
+         COALESCE(reactions.reactions, '[]'::jsonb) AS reactions,
+         poll.poll_summary
+       FROM ids
+       LEFT JOIN LATERAL (
+         SELECT
+           COUNT(*)::int AS attachment_count,
+           (jsonb_agg(
+             jsonb_build_object(
+               'id', attachment.id,
+               'attachment_type', attachment.attachment_type,
+               'status', attachment.status,
+               'mime_type', attachment.mime_type,
+               'byte_size', attachment.byte_size,
+               'width', attachment.width,
+               'height', attachment.height,
+               'original_name', attachment.original_name,
+               'alt_text', attachment.alt_text,
+               'created_at', attachment.created_at
+             )
+             ORDER BY attachment.created_at ASC, attachment.id ASC
+           )->0) AS attachment_preview
+         FROM chat_attachments attachment
+         WHERE attachment.message_id = ids.id
+           AND attachment.status IN ('ready', 'attached')
+       ) attachments ON TRUE
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*)::int AS thread_reply_count
+         FROM chat_messages reply
+         WHERE reply.thread_root_message_id = ids.id
+           AND reply.status IN ('visible', 'deleted')
+       ) thread_counts ON TRUE
+       LEFT JOIN chat_message_bookmarks bookmark
+         ON bookmark.user_id = $2
+        AND bookmark.message_id = ids.id
+       LEFT JOIN LATERAL (
+         SELECT jsonb_agg(
+           jsonb_build_object(
+             'reaction', grouped.reaction,
+             'count', grouped.count,
+             'reacted_by_me', grouped.reacted_by_me
+           )
+           ORDER BY grouped.count DESC, grouped.reaction ASC
+         ) AS reactions
+         FROM (
+           SELECT
+             reaction,
+             COUNT(*)::int AS count,
+             BOOL_OR(user_id = $2) AS reacted_by_me
+           FROM chat_message_reactions
+           WHERE message_id = ids.id
+           GROUP BY reaction
+         ) grouped
+       ) reactions ON TRUE
+       LEFT JOIN LATERAL (
+         SELECT jsonb_build_object(
+           'message_id', p.message_id,
+           'id', p.id,
+           'channel_id', p.channel_id,
+           'question', p.question,
+           'allow_multiple', p.allow_multiple,
+           'status', p.status,
+           'closes_at', p.closes_at,
+           'closed_at', p.closed_at,
+           'created_at', p.created_at,
+           'updated_at', p.updated_at,
+           'total_votes', COALESCE(v.total_votes, 0)::int
+         ) AS poll_summary
+         FROM chat_polls p
+         LEFT JOIN LATERAL (
+           SELECT COUNT(*)::int AS total_votes
+           FROM chat_poll_votes pv
+           WHERE pv.poll_id = p.id
+         ) v ON TRUE
+         WHERE p.message_id = ids.id
+         ORDER BY p.created_at DESC
+         LIMIT 1
+       ) poll ON TRUE`,
+      [messageIds, viewerUserId ?? null]
+    );
+    return new Map(result.rows.map((row) => [row.message_id, row]));
+  },
+
+  attachmentSummariesForMessages: async (messageIds: string[], db: Queryable = dbPool) => {
+    if (!messageIds.length) return new Map<string, { attachment_count: number; attachment_preview: JsonRecord | null }>();
+    const result = await db.query<{ message_id: string; attachment_count: number; attachment_preview: JsonRecord | null }>(
+      `SELECT
+         message_id,
+         COUNT(*)::int AS attachment_count,
+         (jsonb_agg(
+           jsonb_build_object(
+             'id', id,
+             'attachment_type', attachment_type,
+             'status', status,
+             'mime_type', mime_type,
+             'byte_size', byte_size,
+             'width', width,
+             'height', height,
+             'original_name', original_name,
+             'alt_text', alt_text,
+             'created_at', created_at
+           )
+           ORDER BY created_at ASC, id ASC
+         )->0) AS attachment_preview
+       FROM chat_attachments
+       WHERE message_id = ANY($1::uuid[])
+         AND status IN ('ready', 'attached')
+       GROUP BY message_id`,
+      [messageIds]
+    );
+    return new Map(result.rows.map((row) => [row.message_id, row]));
+  },
+
+  pollSummariesForMessages: async (messageIds: string[], db: Queryable = dbPool) => {
+    if (!messageIds.length) return new Map<string, JsonRecord>();
+    const result = await db.query<JsonRecord & { message_id: string }>(
+      `SELECT
+         p.message_id,
+         p.id,
+         p.channel_id,
+         p.question,
+         p.allow_multiple,
+         p.status,
+         p.closes_at,
+         p.closed_at,
+         p.created_at,
+         p.updated_at,
+         COALESCE(v.total_votes, 0)::int AS total_votes
+       FROM chat_polls p
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*)::int AS total_votes
+         FROM chat_poll_votes pv
+         WHERE pv.poll_id = p.id
+       ) v ON TRUE
+       WHERE p.message_id = ANY($1::uuid[])`,
+      [messageIds]
+    );
+    return new Map(result.rows.map((row) => [row.message_id, row]));
+  },
   toggleBookmark: async (input: { userId: string; messageId: string; channelId: string }, db: Queryable = dbPool) => {
     const deleted = await db.query(`DELETE FROM chat_message_bookmarks WHERE user_id = $1 AND message_id = $2`, [input.userId, input.messageId]);
     if ((deleted.rowCount ?? 0) > 0) return { bookmarked: false };
@@ -1960,6 +3263,24 @@ export const communityMessagingQueries = {
       [userId, messageIds]
     );
     return new Set(result.rows.map((row) => row.message_id));
+  },
+
+  reactionMembershipForMessages: async (userId: string, messageIds: string[], db: Queryable = dbPool) => {
+    if (!messageIds.length) return new Map<string, Set<string>>();
+    const result = await db.query<{ message_id: string; reaction: string }>(
+      `SELECT message_id, reaction
+       FROM chat_message_reactions
+       WHERE user_id = $1
+         AND message_id = ANY($2::uuid[])`,
+      [userId, messageIds]
+    );
+    const byMessage = new Map<string, Set<string>>();
+    for (const row of result.rows) {
+      const reactions = byMessage.get(row.message_id) ?? new Set<string>();
+      reactions.add(row.reaction);
+      byMessage.set(row.message_id, reactions);
+    }
+    return byMessage;
   },
 
   listBookmarks: async (userId: string, limit: number, db: Queryable = dbPool) => {
@@ -2029,16 +3350,30 @@ export const communityMessagingQueries = {
        WHERE p.message_id = ANY($1::uuid[])`,
       [messageIds]
     );
-    for (const poll of polls.rows) {
+
+    const pollIds = polls.rows.map((poll) => poll.id);
+    if (pollIds.length) {
       const options = await db.query<ChatPollOption>(
-        `SELECT o.*, COUNT(v.user_id)::int AS vote_count, BOOL_OR(v.user_id = $2) AS voted_by_me
+        `SELECT
+           o.*,
+           COUNT(v.user_id)::int AS vote_count,
+           COALESCE(BOOL_OR(v.user_id = $2), FALSE) AS voted_by_me
          FROM chat_poll_options o
-         LEFT JOIN chat_poll_votes v ON v.option_id = o.id
-         WHERE o.poll_id = $1
-         GROUP BY o.id ORDER BY o.option_order ASC`,
-        [poll.id, viewerUserId]
+         LEFT JOIN chat_poll_votes v
+           ON v.poll_id = o.poll_id
+          AND v.option_id = o.id
+         WHERE o.poll_id = ANY($1::uuid[])
+         GROUP BY o.id
+         ORDER BY o.poll_id ASC, o.option_order ASC`,
+        [pollIds, viewerUserId]
       );
-      poll.options = options.rows;
+      const optionsByPoll = new Map<string, ChatPollOption[]>();
+      for (const option of options.rows) {
+        optionsByPoll.set(option.poll_id, [...(optionsByPoll.get(option.poll_id) ?? []), option]);
+      }
+      for (const poll of polls.rows) {
+        poll.options = optionsByPoll.get(poll.id) ?? [];
+      }
     }
     return polls.rows;
   },

@@ -1,0 +1,92 @@
+{
+  "apiBaseUrl": "http://localhost:4100",
+  "channelSlug": "chat_load_lab",
+  "userCount": 12,
+  "concurrency": 6,
+  "sseClients": 3,
+  "durationMs": 15000,
+  "summaries": [
+    {
+      "label": "channels",
+      "count": 13,
+      "ok": 13,
+      "failed": 0,
+      "p50_ms": 223.56,
+      "p95_ms": 386.83,
+      "p99_ms": 386.83,
+      "max_ms": 386.83
+    },
+    {
+      "label": "health",
+      "count": 1,
+      "ok": 1,
+      "failed": 0,
+      "p50_ms": 80.47,
+      "p95_ms": 80.47,
+      "p99_ms": 80.47,
+      "max_ms": 80.47
+    },
+    {
+      "label": "messages_list",
+      "count": 19,
+      "ok": 19,
+      "failed": 0,
+      "p50_ms": 1290.66,
+      "p95_ms": 5407.48,
+      "p99_ms": 5407.48,
+      "max_ms": 5407.48
+    },
+    {
+      "label": "presence",
+      "count": 5,
+      "ok": 5,
+      "failed": 0,
+      "p50_ms": 717.09,
+      "p95_ms": 860.51,
+      "p99_ms": 860.51,
+      "max_ms": 860.51
+    },
+    {
+      "label": "reaction",
+      "count": 13,
+      "ok": 13,
+      "failed": 0,
+      "p50_ms": 1624.91,
+      "p95_ms": 1848.41,
+      "p99_ms": 1848.41,
+      "max_ms": 1848.41
+    },
+    {
+      "label": "search",
+      "count": 6,
+      "ok": 6,
+      "failed": 0,
+      "p50_ms": 616.95,
+      "p95_ms": 1007.54,
+      "p99_ms": 1007.54,
+      "max_ms": 1007.54
+    },
+    {
+      "label": "send_message",
+      "count": 6,
+      "ok": 6,
+      "failed": 0,
+      "p50_ms": 1560.08,
+      "p95_ms": 1682.66,
+      "p99_ms": 1682.66,
+      "max_ms": 1682.66
+    },
+    {
+      "label": "typing",
+      "count": 7,
+      "ok": 7,
+      "failed": 0,
+      "p50_ms": 1283.39,
+      "p95_ms": 1577.47,
+      "p99_ms": 1577.47,
+      "max_ms": 1577.47
+    }
+  ],
+  "errors": [],
+  "total_requests": 70
+}

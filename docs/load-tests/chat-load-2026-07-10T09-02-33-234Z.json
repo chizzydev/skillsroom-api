@@ -1,0 +1,253 @@
+{
+  "apiBaseUrl": "http://127.0.0.1:4100",
+  "channelSlug": "chat_load_lab",
+  "userCount": 12,
+  "concurrency": 6,
+  "sseClients": 3,
+  "durationMs": 15000,
+  "summaries": [
+    {
+      "label": "channels",
+      "count": 1375,
+      "ok": 1,
+      "failed": 1374,
+      "p50_ms": 199.11,
+      "p95_ms": 199.11,
+      "p99_ms": 199.11,
+      "max_ms": 199.11
+    },
+    {
+      "label": "health",
+      "count": 1,
+      "ok": 1,
+      "failed": 0,
+      "p50_ms": 61.12,
+      "p95_ms": 61.12,
+      "p99_ms": 61.12,
+      "max_ms": 61.12
+    },
+    {
+      "label": "messages_list",
+      "count": 2071,
+      "ok": 5,
+      "failed": 2066,
+      "p50_ms": 1648.65,
+      "p95_ms": 2100.63,
+      "p99_ms": 2100.63,
+      "max_ms": 2100.63
+    },
+    {
+      "label": "presence",
+      "count": 684,
+      "ok": 0,
+      "failed": 684,
+      "p50_ms": null,
+      "p95_ms": null,
+      "p99_ms": null,
+      "max_ms": null
+    },
+    {
+      "label": "reaction",
+      "count": 2058,
+      "ok": 0,
+      "failed": 2058,
+      "p50_ms": null,
+      "p95_ms": null,
+      "p99_ms": null,
+      "max_ms": null
+    },
+    {
+      "label": "search",
+      "count": 684,
+      "ok": 0,
+      "failed": 684,
+      "p50_ms": null,
+      "p95_ms": null,
+      "p99_ms": null,
+      "max_ms": null
+    },
+    {
+      "label": "send_message",
+      "count": 1260,
+      "ok": 0,
+      "failed": 1260,
+      "p50_ms": null,
+      "p95_ms": null,
+      "p99_ms": null,
+      "max_ms": null
+    },
+    {
+      "label": "sse_stream",
+      "count": 3,
+      "ok": 0,
+      "failed": 3,
+      "p50_ms": null,
+      "p95_ms": null,
+      "p99_ms": null,
+      "max_ms": null
+    },
+    {
+      "label": "typing",
+      "count": 1452,
+      "ok": 0,
+      "failed": 1452,
+      "p50_ms": null,
+      "p95_ms": null,
+      "p99_ms": null,
+      "max_ms": null
+    }
+  ],
+  "errors": [
+    {
+      "label": "messages_list",
+      "ok": false,
+      "ms": 776.7326000000003,
+      "error": "HTTP 500: {\"ok\":false,\"error\":{\"code\":\"INTERNAL_SERVER_ERROR\",\"message\":\"Something went wrong.\",\"requestId\":\"9f8eefb5-2fc6-4dc9-86dc-7cff10fdbe7b\"}}"
+    },
+    {
+      "label": "messages_list",
+      "ok": false,
+      "ms": 2074.8833999999997,
+      "error": "HTTP 500: {\"ok\":false,\"error\":{\"code\":\"INTERNAL_SERVER_ERROR\",\"message\":\"Something went wrong.\",\"requestId\":\"10f05d70-e8a4-4f76-9b4d-32779785d156\"}}"
+    },
+    {
+      "label": "sse_stream",
+      "ok": false,
+      "ms": 2850.0258000000003,
+      "error": "terminated"
+    },
+    {
+      "label": "send_message",
+      "ok": false,
+      "ms": 775.6372000000001,
+      "error": "fetch failed"
+    },
+    {
+      "label": "send_message",
+      "ok": false,
+      "ms": 1189.1377999999995,
+      "error": "fetch failed"
+    },
+    {
+      "label": "send_message",
+      "ok": false,
+      "ms": 1415.2166000000002,
+      "error": "fetch failed"
+    },
+    {
+      "label": "sse_stream",
+      "ok": false,
+      "ms": 2857.1534,
+      "error": "terminated"
+    },
+    {
+      "label": "send_message",
+      "ok": false,
+      "ms": 2076.1553999999996,
+      "error": "fetch failed"
+    },
+    {
+      "label": "sse_stream",
+      "ok": false,
+      "ms": 2857.4001999999996,
+      "error": "terminated"
+    },
+    {
+      "label": "send_message",
+      "ok": false,
+      "ms": 1392.4597999999996,
+      "error": "fetch failed"
+    },
+    {
+      "label": "send_message",
+      "ok": false,
+      "ms": 1207.0999999999995,
+      "error": "fetch failed"
+    },
+    {
+      "label": "reaction",
+      "ok": false,
+      "ms": 12.375,
+      "error": "fetch failed"
+    },
+    {
+      "label": "reaction",
+      "ok": false,
+      "ms": 12.127700000000004,
+      "error": "fetch failed"
+    },
+    {
+      "label": "reaction",
+      "ok": false,
+      "ms": 12.425700000000688,
+      "error": "fetch failed"
+    },
+    {
+      "label": "reaction",
+      "ok": false,
+      "ms": 12.98109999999997,
+      "error": "fetch failed"
+    },
+    {
+      "label": "reaction",
+      "ok": false,
+      "ms": 13.01680000000033,
+      "error": "fetch failed"
+    },
+    {
+      "label": "reaction",
+      "ok": false,
+      "ms": 21.203199999999924,
+      "error": "fetch failed"
+    },
+    {
+      "label": "typing",
+      "ok": false,
+      "ms": 13.111500000000888,
+      "error": "fetch failed"
+    },
+    {
+      "label": "typing",
+      "ok": false,
+      "ms": 12.216899999999441,
+      "error": "fetch failed"
+    },
+    {
+      "label": "typing",
+      "ok": false,
+      "ms": 11.12249999999949,
+      "error": "fetch failed"
+    },
+    {
+      "label": "typing",
+      "ok": false,
+      "ms": 9.938000000000102,
+      "error": "fetch failed"
+    },
+    {
+      "label": "typing",
+      "ok": false,
+      "ms": 8.998800000000301,
+      "error": "fetch failed"
+    },
+    {
+      "label": "typing",
+      "ok": false,
+      "ms": 8.410699999999451,
+      "error": "fetch failed"
+    },
+    {
+      "label": "messages_list",
+      "ok": false,
+      "ms": 7.315399999999499,
+      "error": "fetch failed"
+    },
+    {
+      "label": "messages_list",
+      "ok": false,
+      "ms": 7.205500000000029,
+      "error": "fetch failed"
+    }
+  ],
+  "total_requests": 9588
+}

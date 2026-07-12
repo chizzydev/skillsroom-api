@@ -1,0 +1,243 @@
+{
+  "apiBaseUrl": "http://localhost:4100",
+  "channelSlug": "chat_load_lab",
+  "userCount": 12,
+  "concurrency": 6,
+  "sseClients": 0,
+  "durationMs": 12000,
+  "summaries": [
+    {
+      "label": "channels",
+      "count": 25,
+      "ok": 25,
+      "failed": 0,
+      "p50_ms": 203.86,
+      "p95_ms": 590.83,
+      "p99_ms": 718.46,
+      "max_ms": 718.46
+    },
+    {
+      "label": "health",
+      "count": 1,
+      "ok": 1,
+      "failed": 0,
+      "p50_ms": 131.6,
+      "p95_ms": 131.6,
+      "p99_ms": 131.6,
+      "max_ms": 131.6
+    },
+    {
+      "label": "messages_list",
+      "count": 40,
+      "ok": 40,
+      "failed": 0,
+      "p50_ms": 596.1,
+      "p95_ms": 1686.05,
+      "p99_ms": 2615.2,
+      "max_ms": 2615.2
+    },
+    {
+      "label": "presence",
+      "count": 12,
+      "ok": 12,
+      "failed": 0,
+      "p50_ms": 480.91,
+      "p95_ms": 584.95,
+      "p99_ms": 584.95,
+      "max_ms": 584.95
+    },
+    {
+      "label": "reaction",
+      "count": 35,
+      "ok": 18,
+      "failed": 17,
+      "p50_ms": 1013.11,
+      "p95_ms": 1133.76,
+      "p99_ms": 1133.76,
+      "max_ms": 1133.76
+    },
+    {
+      "label": "search",
+      "count": 12,
+      "ok": 12,
+      "failed": 0,
+      "p50_ms": 496.43,
+      "p95_ms": 645.86,
+      "p99_ms": 645.86,
+      "max_ms": 645.86
+    },
+    {
+      "label": "send_message",
+      "count": 20,
+      "ok": 12,
+      "failed": 8,
+      "p50_ms": 371.98,
+      "p95_ms": 1057.53,
+      "p99_ms": 1057.53,
+      "max_ms": 1057.53
+    },
+    {
+      "label": "typing",
+      "count": 24,
+      "ok": 24,
+      "failed": 0,
+      "p50_ms": 163.24,
+      "p95_ms": 186.86,
+      "p99_ms": 218.82,
+      "max_ms": 218.82
+    }
+  ],
+  "errors": [
+    {
+      "label": "reaction",
+      "ok": false,
+      "ms": 4.289099999999962,
+      "error": "HTTP 429: {\"ok\":false,\"error\":{\"code\":\"CHAT_MESSAGE_RATE_LIMITED\",\"message\":\"Too many chat messages. Please slow down and try again shortly.\"}}"
+    },
+    {
+      "label": "reaction",
+      "ok": false,
+      "ms": 4.281799999998839,
+      "error": "HTTP 429: {\"ok\":false,\"error\":{\"code\":\"CHAT_MESSAGE_RATE_LIMITED\",\"message\":\"Too many chat messages. Please slow down and try again shortly.\"}}"
+    },
+    {
+      "label": "reaction",
+      "ok": false,
+      "ms": 4.279200000000856,
+      "error": "HTTP 429: {\"ok\":false,\"error\":{\"code\":\"CHAT_MESSAGE_RATE_LIMITED\",\"message\":\"Too many chat messages. Please slow down and try again shortly.\"}}"
+    },
+    {
+      "label": "reaction",
+      "ok": false,
+      "ms": 5.5341000000007625,
+      "error": "HTTP 429: {\"ok\":false,\"error\":{\"code\":\"CHAT_MESSAGE_RATE_LIMITED\",\"message\":\"Too many chat messages. Please slow down and try again shortly.\"}}"
+    },
+    {
+      "label": "reaction",
+      "ok": false,
+      "ms": 3.93579999999929,
+      "error": "HTTP 429: {\"ok\":false,\"error\":{\"code\":\"CHAT_MESSAGE_RATE_LIMITED\",\"message\":\"Too many chat messages. Please slow down and try again shortly.\"}}"
+    },
+    {
+      "label": "reaction",
+      "ok": false,
+      "ms": 3.6678000000010798,
+      "error": "HTTP 429: {\"ok\":false,\"error\":{\"code\":\"CHAT_MESSAGE_RATE_LIMITED\",\"message\":\"Too many chat messages. Please slow down and try again shortly.\"}}"
+    },
+    {
+      "label": "send_message",
+      "ok": false,
+      "ms": 3.6666999999997643,
+      "error": "HTTP 429: {\"ok\":false,\"error\":{\"code\":\"CHAT_MESSAGE_RATE_LIMITED\",\"message\":\"Too many chat messages. Please slow down and try again shortly.\"}}"
+    },
+    {
+      "label": "send_message",
+      "ok": false,
+      "ms": 3.941899999999805,
+      "error": "HTTP 429: {\"ok\":false,\"error\":{\"code\":\"CHAT_MESSAGE_RATE_LIMITED\",\"message\":\"Too many chat messages. Please slow down and try again shortly.\"}}"
+    },
+    {
+      "label": "send_message",
+      "ok": false,
+      "ms": 4.8541000000004715,
+      "error": "HTTP 429: {\"ok\":false,\"error\":{\"code\":\"CHAT_MESSAGE_RATE_LIMITED\",\"message\":\"Too many chat messages. Please slow down and try again shortly.\"}}"
+    },
+    {
+      "label": "send_message",
+      "ok": false,
+      "ms": 3.8144000000011147,
+      "error": "HTTP 429: {\"ok\":false,\"error\":{\"code\":\"CHAT_MESSAGE_RATE_LIMITED\",\"message\":\"Too many chat messages. Please slow down and try again shortly.\"}}"
+    },
+    {
+      "label": "send_message",
+      "ok": false,
+      "ms": 4.283199999999852,
+      "error": "HTTP 429: {\"ok\":false,\"error\":{\"code\":\"CHAT_MESSAGE_RATE_LIMITED\",\"message\":\"Too many chat messages. Please slow down and try again shortly.\"}}"
+    },
+    {
+      "label": "reaction",
+      "ok": false,
+      "ms": 3.460800000000745,
+      "error": "HTTP 429: {\"ok\":false,\"error\":{\"code\":\"CHAT_MESSAGE_RATE_LIMITED\",\"message\":\"Too many chat messages. Please slow down and try again shortly.\"}}"
+    },
+    {
+      "label": "send_message",
+      "ok": false,
+      "ms": 3.813000000000102,
+      "error": "HTTP 429: {\"ok\":false,\"error\":{\"code\":\"CHAT_MESSAGE_RATE_LIMITED\",\"message\":\"Too many chat messages. Please slow down and try again shortly.\"}}"
+    },
+    {
+      "label": "reaction",
+      "ok": false,
+      "ms": 5.429299999999785,
+      "error": "HTTP 429: {\"ok\":false,\"error\":{\"code\":\"CHAT_MESSAGE_RATE_LIMITED\",\"message\":\"Too many chat messages. Please slow down and try again shortly.\"}}"
+    },
+    {
+      "label": "reaction",
+      "ok": false,
+      "ms": 6.022899999999936,
+      "error": "HTTP 429: {\"ok\":false,\"error\":{\"code\":\"CHAT_MESSAGE_RATE_LIMITED\",\"message\":\"Too many chat messages. Please slow down and try again shortly.\"}}"
+    },
+    {
+      "label": "reaction",
+      "ok": false,
+      "ms": 3.99330000000009,
+      "error": "HTTP 429: {\"ok\":false,\"error\":{\"code\":\"CHAT_MESSAGE_RATE_LIMITED\",\"message\":\"Too many chat messages. Please slow down and try again shortly.\"}}"
+    },
+    {
+      "label": "send_message",
+      "ok": false,
+      "ms": 4.950199999999313,
+      "error": "HTTP 429: {\"ok\":false,\"error\":{\"code\":\"CHAT_MESSAGE_RATE_LIMITED\",\"message\":\"Too many chat messages. Please slow down and try again shortly.\"}}"
+    },
+    {
+      "label": "reaction",
+      "ok": false,
+      "ms": 4.867000000000189,
+      "error": "HTTP 429: {\"ok\":false,\"error\":{\"code\":\"CHAT_MESSAGE_RATE_LIMITED\",\"message\":\"Too many chat messages. Please slow down and try again shortly.\"}}"
+    },
+    {
+      "label": "reaction",
+      "ok": false,
+      "ms": 4.4606000000003405,
+      "error": "HTTP 429: {\"ok\":false,\"error\":{\"code\":\"CHAT_MESSAGE_RATE_LIMITED\",\"message\":\"Too many chat messages. Please slow down and try again shortly.\"}}"
+    },
+    {
+      "label": "reaction",
+      "ok": false,
+      "ms": 4.539299999998548,
+      "error": "HTTP 429: {\"ok\":false,\"error\":{\"code\":\"CHAT_MESSAGE_RATE_LIMITED\",\"message\":\"Too many chat messages. Please slow down and try again shortly.\"}}"
+    },
+    {
+      "label": "reaction",
+      "ok": false,
+      "ms": 4.171800000000076,
+      "error": "HTTP 429: {\"ok\":false,\"error\":{\"code\":\"CHAT_MESSAGE_RATE_LIMITED\",\"message\":\"Too many chat messages. Please slow down and try again shortly.\"}}"
+    },
+    {
+      "label": "reaction",
+      "ok": false,
+      "ms": 4.483700000000681,
+      "error": "HTTP 429: {\"ok\":false,\"error\":{\"code\":\"CHAT_MESSAGE_RATE_LIMITED\",\"message\":\"Too many chat messages. Please slow down and try again shortly.\"}}"
+    },
+    {
+      "label": "reaction",
+      "ok": false,
+      "ms": 4.429400000000896,
+      "error": "HTTP 429: {\"ok\":false,\"error\":{\"code\":\"CHAT_MESSAGE_RATE_LIMITED\",\"message\":\"Too many chat messages. Please slow down and try again shortly.\"}}"
+    },
+    {
+      "label": "send_message",
+      "ok": false,
+      "ms": 5.1864000000005035,
+      "error": "HTTP 429: {\"ok\":false,\"error\":{\"code\":\"CHAT_MESSAGE_RATE_LIMITED\",\"message\":\"Too many chat messages. Please slow down and try again shortly.\"}}"
+    },
+    {
+      "label": "reaction",
+      "ok": false,
+      "ms": 3.504000000000815,
+      "error": "HTTP 429: {\"ok\":false,\"error\":{\"code\":\"CHAT_MESSAGE_RATE_LIMITED\",\"message\":\"Too many chat messages. Please slow down and try again shortly.\"}}"
+    }
+  ],
+  "total_requests": 169
+}

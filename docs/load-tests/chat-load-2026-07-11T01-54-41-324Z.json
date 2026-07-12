@@ -1,0 +1,105 @@
+{
+  "apiBaseUrl": "http://localhost:4100",
+  "channelSlug": "chat_load_lab",
+  "userCount": 12,
+  "concurrency": 6,
+  "sseClients": 3,
+  "durationMs": 15000,
+  "summaries": [
+    {
+      "label": "channels",
+      "count": 13,
+      "ok": 13,
+      "failed": 0,
+      "p50_ms": 255.63,
+      "p95_ms": 491.06,
+      "p99_ms": 491.06,
+      "max_ms": 491.06
+    },
+    {
+      "label": "health",
+      "count": 1,
+      "ok": 1,
+      "failed": 0,
+      "p50_ms": 72.29,
+      "p95_ms": 72.29,
+      "p99_ms": 72.29,
+      "max_ms": 72.29
+    },
+    {
+      "label": "messages_list",
+      "count": 19,
+      "ok": 17,
+      "failed": 2,
+      "p50_ms": 1168.92,
+      "p95_ms": 2455.82,
+      "p99_ms": 2455.82,
+      "max_ms": 2455.82
+    },
+    {
+      "label": "presence",
+      "count": 5,
+      "ok": 5,
+      "failed": 0,
+      "p50_ms": 766.57,
+      "p95_ms": 822.57,
+      "p99_ms": 822.57,
+      "max_ms": 822.57
+    },
+    {
+      "label": "reaction",
+      "count": 17,
+      "ok": 17,
+      "failed": 0,
+      "p50_ms": 1975.6,
+      "p95_ms": 3055.05,
+      "p99_ms": 3055.05,
+      "max_ms": 3055.05
+    },
+    {
+      "label": "search",
+      "count": 6,
+      "ok": 6,
+      "failed": 0,
+      "p50_ms": 715.99,
+      "p95_ms": 938.84,
+      "p99_ms": 938.84,
+      "max_ms": 938.84
+    },
+    {
+      "label": "send_message",
+      "count": 6,
+      "ok": 6,
+      "failed": 0,
+      "p50_ms": 1783.33,
+      "p95_ms": 5622.85,
+      "p99_ms": 5622.85,
+      "max_ms": 5622.85
+    },
+    {
+      "label": "typing",
+      "count": 8,
+      "ok": 8,
+      "failed": 0,
+      "p50_ms": 1024.45,
+      "p95_ms": 1426.74,
+      "p99_ms": 1426.74,
+      "max_ms": 1426.74
+    }
+  ],
+  "errors": [
+    {
+      "label": "messages_list",
+      "ok": false,
+      "ms": 1068.5038000000004,
+      "error": "HTTP 500: {\"ok\":false,\"error\":{\"code\":\"INTERNAL_SERVER_ERROR\",\"message\":\"Something went wrong.\",\"requestId\":\"0984d3cb-c507-4b78-bb57-e84a3a9d5739\"}}"
+    },
+    {
+      "label": "messages_list",
+      "ok": false,
+      "ms": 1146.7376999999997,
+      "error": "HTTP 500: {\"ok\":false,\"error\":{\"code\":\"INTERNAL_SERVER_ERROR\",\"message\":\"Something went wrong.\",\"requestId\":\"0ca041af-6a8d-4784-bf7e-bf2da46042b0\"}}"
+    }
+  ],
+  "total_requests": 75
+}

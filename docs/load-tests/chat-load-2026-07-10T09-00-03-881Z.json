@@ -1,0 +1,163 @@
+{
+  "apiBaseUrl": "http://127.0.0.1:4100",
+  "channelSlug": "chat_load_lab",
+  "userCount": 12,
+  "concurrency": 6,
+  "sseClients": 3,
+  "durationMs": 15000,
+  "summaries": [
+    {
+      "label": "channels",
+      "count": 10,
+      "ok": 8,
+      "failed": 2,
+      "p50_ms": 433.86,
+      "p95_ms": 3395.55,
+      "p99_ms": 3395.55,
+      "max_ms": 3395.55
+    },
+    {
+      "label": "health",
+      "count": 1,
+      "ok": 1,
+      "failed": 0,
+      "p50_ms": 68.24,
+      "p95_ms": 68.24,
+      "p99_ms": 68.24,
+      "max_ms": 68.24
+    },
+    {
+      "label": "messages_list",
+      "count": 18,
+      "ok": 16,
+      "failed": 2,
+      "p50_ms": 2985.62,
+      "p95_ms": 4764.31,
+      "p99_ms": 4764.31,
+      "max_ms": 4764.31
+    },
+    {
+      "label": "presence",
+      "count": 1,
+      "ok": 1,
+      "failed": 0,
+      "p50_ms": 4144.68,
+      "p95_ms": 4144.68,
+      "p99_ms": 4144.68,
+      "max_ms": 4144.68
+    },
+    {
+      "label": "reaction",
+      "count": 8,
+      "ok": 6,
+      "failed": 2,
+      "p50_ms": 1720.92,
+      "p95_ms": 2811.73,
+      "p99_ms": 2811.73,
+      "max_ms": 2811.73
+    },
+    {
+      "label": "search",
+      "count": 2,
+      "ok": 1,
+      "failed": 1,
+      "p50_ms": 1832.97,
+      "p95_ms": 1832.97,
+      "p99_ms": 1832.97,
+      "max_ms": 1832.97
+    },
+    {
+      "label": "send_message",
+      "count": 6,
+      "ok": 5,
+      "failed": 1,
+      "p50_ms": 2973.79,
+      "p95_ms": 7547.26,
+      "p99_ms": 7547.26,
+      "max_ms": 7547.26
+    },
+    {
+      "label": "sse_stream",
+      "count": 2,
+      "ok": 0,
+      "failed": 2,
+      "p50_ms": null,
+      "p95_ms": null,
+      "p99_ms": null,
+      "max_ms": null
+    },
+    {
+      "label": "typing",
+      "count": 6,
+      "ok": 6,
+      "failed": 0,
+      "p50_ms": 1314.1,
+      "p95_ms": 2097.85,
+      "p99_ms": 2097.85,
+      "max_ms": 2097.85
+    }
+  ],
+  "errors": [
+    {
+      "label": "messages_list",
+      "ok": false,
+      "ms": 801.9994999999999,
+      "error": "HTTP 500: {\"ok\":false,\"error\":{\"code\":\"INTERNAL_SERVER_ERROR\",\"message\":\"Something went wrong.\",\"requestId\":\"d54e538a-0acb-45cc-811d-f99c118fc2bd\"}}"
+    },
+    {
+      "label": "sse_stream",
+      "ok": false,
+      "ms": 3684.997000000001,
+      "error": "terminated"
+    },
+    {
+      "label": "send_message",
+      "ok": false,
+      "ms": 799.8901000000005,
+      "error": "HTTP 500: {\"ok\":false,\"error\":{\"code\":\"INTERNAL_SERVER_ERROR\",\"message\":\"Something went wrong.\",\"requestId\":\"ec91dc01-11e2-4c3e-bd8d-1f0844f575d9\"}}"
+    },
+    {
+      "label": "sse_stream",
+      "ok": false,
+      "ms": 5159.8985999999995,
+      "error": "terminated"
+    },
+    {
+      "label": "reaction",
+      "ok": false,
+      "ms": 1247.6656999999996,
+      "error": "HTTP 500: {\"ok\":false,\"error\":{\"code\":\"INTERNAL_SERVER_ERROR\",\"message\":\"Something went wrong.\",\"requestId\":\"0c4a71e2-5f83-4e9d-b68c-c62f298536ef\"}}"
+    },
+    {
+      "label": "messages_list",
+      "ok": false,
+      "ms": 866.7432000000008,
+      "error": "HTTP 500: {\"ok\":false,\"error\":{\"code\":\"INTERNAL_SERVER_ERROR\",\"message\":\"Something went wrong.\",\"requestId\":\"30bb93c7-5919-4c02-81f7-a9363ff2c738\"}}"
+    },
+    {
+      "label": "channels",
+      "ok": false,
+      "ms": 1079.0872999999992,
+      "error": "HTTP 500: {\"ok\":false,\"error\":{\"code\":\"INTERNAL_SERVER_ERROR\",\"message\":\"Something went wrong.\",\"requestId\":\"86165727-8cf3-4ad5-8a5f-72f5eae3d7f3\"}}"
+    },
+    {
+      "label": "channels",
+      "ok": false,
+      "ms": 1977.2777999999998,
+      "error": "HTTP 500: {\"ok\":false,\"error\":{\"code\":\"INTERNAL_SERVER_ERROR\",\"message\":\"Something went wrong.\",\"requestId\":\"b757510b-92af-4500-8cb3-916975bbd740\"}}"
+    },
+    {
+      "label": "search",
+      "ok": false,
+      "ms": 4332.489999999998,
+      "error": "HTTP 500: {\"ok\":false,\"error\":{\"code\":\"INTERNAL_SERVER_ERROR\",\"message\":\"Something went wrong.\",\"requestId\":\"b19b13fe-f3ab-4d1a-9a81-7798002024e4\"}}"
+    },
+    {
+      "label": "reaction",
+      "ok": false,
+      "ms": 1627.2632999999987,
+      "error": "fetch failed"
+    }
+  ],
+  "total_requests": 54
+}

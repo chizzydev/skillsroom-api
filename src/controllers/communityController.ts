@@ -1,6 +1,8 @@
 import type { Request, Response } from "express";
 import { communityMessagingService } from "../services/communityMessagingService.js";
 import { communityService } from "../services/communityService.js";
+import { chatMediaStorageService } from "../services/chatMediaStorageService.js";
+import { mobilePushNotificationService } from "../services/mobilePushNotificationService.js";
 import { realtimeEventService } from "../services/realtimeEventService.js";
 import type { NotificationStatus, RoomInviteStatus } from "../types/domain.js";
 import { AppError } from "../utils/AppError.js";
@@ -14,6 +16,22 @@ function requireUser(req: Request) {
 function requiredParam(value: unknown, name: string) {
   if (typeof value !== "string") throw new AppError(`Route parameter ${name} is required.`, 400, "ROUTE_PARAM_REQUIRED");
   return value;
+}
+
+function requireRawBody(req: Request) {
+  if (!Buffer.isBuffer(req.body)) {
+    throw new AppError("Attachment content must be sent as application/octet-stream.", 415, "CHAT_ATTACHMENT_CONTENT_TYPE");
+  }
+  return req.body;
+}
+
+function decodedHeader(value: unknown) {
+  if (typeof value !== "string") return null;
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
 }
 
 export const communityController = {
@@ -77,6 +95,14 @@ export const communityController = {
     res.json(ok(await communityMessagingService.listChannels(requireUser(req))));
   },
 
+  chatBootstrap: async (req: Request, res: Response) => {
+    res.json(ok(await communityMessagingService.chatBootstrap(requireUser(req), {
+      channel: req.query.channel as string | undefined,
+      limit: req.query.limit ? Number(req.query.limit) : undefined,
+      view: req.query.view as "full" | "list" | undefined
+    })));
+  },
+
   chatChannelControls: async (req: Request, res: Response) => {
     res.json(ok(await communityMessagingService.channelControls(
       requireUser(req),
@@ -125,6 +151,24 @@ export const communityController = {
     )));
   },
 
+  registerMobilePushDevice: async (req: Request, res: Response) => {
+    res.status(201).json(ok(await mobilePushNotificationService.registerDevice(
+      requireUser(req),
+      {
+        pushToken: req.body.push_token,
+        platform: req.body.platform,
+        deviceId: req.body.device_id,
+        installationId: req.body.installation_id,
+        appVersion: req.body.app_version,
+        enabled: req.body.enabled
+      }
+    )));
+  },
+
+  unregisterMobilePushDevice: async (req: Request, res: Response) => {
+    res.json(ok(await mobilePushNotificationService.unregisterDevice(requireUser(req), req.body.push_token)));
+  },
+
   createChatChannel: async (req: Request, res: Response) => {
     const result = await communityMessagingService.createChannel(requireUser(req), {
       channelType: req.body.channel_type,
@@ -148,7 +192,8 @@ export const communityController = {
         before: req.query.before as string | undefined,
         after: req.query.after as string | undefined,
         cursor: req.query.cursor as string | undefined,
-        limit: req.query.limit ? Number(req.query.limit) : undefined
+        limit: req.query.limit ? Number(req.query.limit) : undefined,
+        view: req.query.view as "full" | "list" | undefined
       }
     )));
   },
@@ -171,6 +216,20 @@ export const communityController = {
     )));
   },
 
+  chatMessageDetail: async (req: Request, res: Response) => {
+    const allowedIncludes = new Set(["attachments", "poll", "thread", "all"] as const);
+    const include = String(req.query.include ?? "all")
+      .split(",")
+      .map((item) => item.trim())
+      .filter((item): item is "attachments" | "poll" | "thread" | "all" => allowedIncludes.has(item as "attachments" | "poll" | "thread" | "all"));
+
+    res.json(ok(await communityMessagingService.messageDetail(
+      requireUser(req),
+      requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
+      requiredParam(req.params.messageId, "messageId"),
+      include.length ? include : ["all"]
+    )));
+  },
   chatMessageContext: async (req: Request, res: Response) => {
     res.json(ok(await communityMessagingService.messageContext(
       requireUser(req),
@@ -183,7 +242,12 @@ export const communityController = {
     res.json(ok(await communityMessagingService.thread(
       requireUser(req),
       requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
-      requiredParam(req.params.messageId, "messageId")
+      requiredParam(req.params.messageId, "messageId"),
+      {
+        cursor: req.query.cursor as string | undefined,
+        limit: req.query.limit ? Number(req.query.limit) : undefined,
+        view: req.query.view === "list" ? "list" : undefined
+      }
     )));
   },
 
@@ -238,12 +302,39 @@ export const communityController = {
     })));
   },
 
+  uploadChatAttachmentContent: async (req: Request, res: Response) => {
+    const result = await communityMessagingService.uploadAttachmentContent(
+      requireUser(req),
+      requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
+      requiredParam(req.params.attachmentId, "attachmentId"),
+      {
+        bytes: requireRawBody(req),
+        mimeType: typeof req.headers["x-chat-attachment-mime-type"] === "string" ? req.headers["x-chat-attachment-mime-type"] : null,
+        originalName: decodedHeader(req.headers["x-chat-attachment-name"])
+      }
+    );
+    res.json(ok(result));
+  },
+
   cancelChatAttachment: async (req: Request, res: Response) => {
     res.json(ok(await communityMessagingService.cancelAttachment(requireUser(req), requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"), requiredParam(req.params.attachmentId, "attachmentId"))));
   },
 
   chatAttachmentAccess: async (req: Request, res: Response) => {
     res.json(ok(await communityMessagingService.attachmentAccess(requireUser(req), requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"), requiredParam(req.params.attachmentId, "attachmentId"))));
+  },
+
+  chatMediaContent: async (req: Request, res: Response) => {
+    const token = typeof req.query.token === "string" ? req.query.token : "";
+    const media = chatMediaStorageService.verify(token);
+    if (!media) throw new AppError("Media link is invalid or expired.", 403, "CHAT_MEDIA_TOKEN_INVALID");
+    const bytes = await chatMediaStorageService.read(media.storageKey);
+    res.setHeader("cache-control", "private, max-age=300, immutable");
+    res.setHeader("content-disposition", "inline");
+    res.setHeader("content-length", String(bytes.byteLength));
+    res.setHeader("content-type", media.mimeType);
+    res.setHeader("x-content-type-options", "nosniff");
+    res.end(bytes);
   },
 
   reportChatAttachment: async (req: Request, res: Response) => {
@@ -793,3 +884,5 @@ export const communityController = {
     res.status(201).json(ok({ item }));
   }
 };
+
+

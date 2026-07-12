@@ -3,6 +3,7 @@ import { matchRoomQueries } from "../db/queries/matchRoomQueries.js";
 import { realtimeEventQueries, type RealtimeEventAudience } from "../db/queries/realtimeEventQueries.js";
 import { tournamentQueries } from "../db/queries/tournamentQueries.js";
 import type { Queryable } from "../db/dbTypes.js";
+import { mobilePushNotificationService } from "./mobilePushNotificationService.js";
 
 type EmitRealtimeEventInput = {
   eventType: string;
@@ -70,8 +71,8 @@ export const realtimeEventService = {
     actorUserId?: string | null,
     tournamentId?: string | null,
     db?: Queryable
-  ) =>
-    realtimeEventService.emitForUsers(
+  ) => {
+    const emitted = await realtimeEventService.emitForUsers(
       {
         userIds: [notification.user_id],
         eventType: "notification.created",
@@ -89,7 +90,10 @@ export const realtimeEventService = {
         }
       },
       db
-    ),
+    );
+    mobilePushNotificationService.kick();
+    return emitted;
+  },
 
   emitNotificationRead: async (
     notification: { id: string; user_id: string; notification_type: string; match_room_id: string | null; read_at?: string | null },

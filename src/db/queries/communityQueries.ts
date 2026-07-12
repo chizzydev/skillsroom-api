@@ -4,6 +4,8 @@ import type {
   ActivityFeedVisibility,
   NotificationPreference,
   NotificationStatus,
+  MobilePushDevice,
+  MobilePushOutboxItem,
   RoomInvite,
   RoomInviteStatus,
   UserNotification
@@ -160,7 +162,185 @@ export const communityQueries = {
 
     const row = result.rows[0];
     if (!row) throw new Error("Notification creation failed.");
+    await db.query(
+      `INSERT INTO mobile_push_outbox (notification_id, user_id)
+       VALUES ($1, $2)
+       ON CONFLICT (notification_id, user_id) DO NOTHING`,
+      [row.id, row.user_id]
+    );
     return row;
+  },
+
+  upsertMobilePushDevice: async (
+    userId: string,
+    input: {
+      pushToken: string;
+      platform: "android" | "ios";
+      deviceId?: string | null;
+      installationId?: string | null;
+      appVersion?: string | null;
+      enabled?: boolean;
+      metadata?: Record<string, unknown>;
+    },
+    db: Queryable = dbPool
+  ): Promise<MobilePushDevice> => {
+    const result = await db.query<MobilePushDevice>(
+      `INSERT INTO mobile_push_devices (
+         user_id,
+         provider,
+         push_token,
+         platform,
+         device_id,
+         installation_id,
+         app_version,
+         enabled,
+         disabled_at,
+         metadata
+       )
+       VALUES ($1, 'expo', $2, $3, $4, $5, $6, $7, CASE WHEN $7 = true THEN NULL ELSE NOW() END, $8::jsonb)
+       ON CONFLICT (provider, push_token) DO UPDATE
+         SET user_id = EXCLUDED.user_id,
+             platform = EXCLUDED.platform,
+             device_id = EXCLUDED.device_id,
+             installation_id = EXCLUDED.installation_id,
+             app_version = EXCLUDED.app_version,
+             enabled = EXCLUDED.enabled,
+             disabled_at = CASE WHEN EXCLUDED.enabled = true THEN NULL ELSE COALESCE(mobile_push_devices.disabled_at, NOW()) END,
+             last_registered_at = NOW(),
+             metadata = EXCLUDED.metadata,
+             updated_at = NOW()
+       RETURNING *`,
+      [
+        userId,
+        input.pushToken,
+        input.platform,
+        input.deviceId ?? null,
+        input.installationId ?? null,
+        input.appVersion ?? null,
+        input.enabled ?? true,
+        JSON.stringify(input.metadata ?? {})
+      ]
+    );
+
+    const row = result.rows[0];
+    if (!row) throw new Error("Mobile push device registration failed.");
+    return row;
+  },
+
+  disableMobilePushDevice: async (userId: string, pushToken: string, db: Queryable = dbPool): Promise<MobilePushDevice | null> => {
+    const result = await db.query<MobilePushDevice>(
+      `UPDATE mobile_push_devices
+       SET enabled = false,
+           disabled_at = COALESCE(disabled_at, NOW()),
+           updated_at = NOW()
+       WHERE user_id = $1
+         AND provider = 'expo'
+         AND push_token = $2
+       RETURNING *`,
+      [userId, pushToken]
+    );
+    return result.rows[0] ?? null;
+  },
+
+  disableMobilePushToken: async (pushToken: string, db: Queryable = dbPool): Promise<number> => {
+    const result = await db.query(
+      `UPDATE mobile_push_devices
+       SET enabled = false,
+           disabled_at = COALESCE(disabled_at, NOW()),
+           updated_at = NOW()
+       WHERE provider = 'expo'
+         AND push_token = $1
+         AND enabled = true`,
+      [pushToken]
+    );
+    return result.rowCount ?? 0;
+  },
+
+  listMobilePushDevicesForUser: async (userId: string, db: Queryable = dbPool): Promise<MobilePushDevice[]> => {
+    const result = await db.query<MobilePushDevice>(
+      `SELECT *
+       FROM mobile_push_devices
+       WHERE user_id = $1
+         AND enabled = true
+       ORDER BY updated_at DESC
+       LIMIT 20`,
+      [userId]
+    );
+    return result.rows;
+  },
+
+  listDueMobilePushOutbox: async (limit = 50, db: Queryable = dbPool): Promise<MobilePushOutboxItem[]> => {
+    const result = await db.query<MobilePushOutboxItem>(
+      `WITH due AS (
+         SELECT id
+         FROM mobile_push_outbox
+         WHERE status IN ('queued', 'failed')
+           AND next_attempt_at <= NOW()
+           AND attempt_count < 5
+         ORDER BY created_at ASC
+         LIMIT $1
+         FOR UPDATE SKIP LOCKED
+       ),
+       claimed AS (
+         UPDATE mobile_push_outbox outbox
+         SET status = 'sending',
+             attempt_count = outbox.attempt_count + 1,
+             last_attempt_at = NOW(),
+             updated_at = NOW()
+         FROM due
+         WHERE outbox.id = due.id
+         RETURNING outbox.*
+       )
+       SELECT
+         claimed.*,
+         notification.title,
+         notification.body,
+         notification.action_url,
+         notification.notification_type,
+         notification.match_room_id,
+         notification.metadata AS notification_metadata
+       FROM claimed
+       INNER JOIN user_notifications notification ON notification.id = claimed.notification_id`,
+      [limit]
+    );
+    return result.rows;
+  },
+
+  markMobilePushOutboxDelivered: async (outboxId: string, db: Queryable = dbPool): Promise<void> => {
+    await db.query(
+      `UPDATE mobile_push_outbox
+       SET status = 'delivered',
+           delivered_at = NOW(),
+           updated_at = NOW(),
+           last_error = NULL
+       WHERE id = $1`,
+      [outboxId]
+    );
+  },
+
+  markMobilePushOutboxCancelled: async (outboxId: string, reason: string, db: Queryable = dbPool): Promise<void> => {
+    await db.query(
+      `UPDATE mobile_push_outbox
+       SET status = 'cancelled',
+           updated_at = NOW(),
+           last_error = $2
+       WHERE id = $1`,
+      [outboxId, reason.slice(0, 500)]
+    );
+  },
+
+  markMobilePushOutboxFailed: async (outboxId: string, reason: string, attemptCount: number, db: Queryable = dbPool): Promise<void> => {
+    const finalFailure = attemptCount >= 5;
+    const delayMinutes = Math.min(30, Math.max(1, 2 ** Math.max(0, attemptCount - 1)));
+    await db.query(
+      `UPDATE mobile_push_outbox
+       SET status = $2,
+           next_attempt_at = CASE WHEN $2 = 'failed' THEN NOW() + ($3::text || ' minutes')::interval ELSE next_attempt_at END,
+           updated_at = NOW(),
+           last_error = $4
+       WHERE id = $1`,
+      [outboxId, finalFailure ? "cancelled" : "failed", delayMinutes, reason.slice(0, 500)]
+    );
   },
 
   listNotifications: async (

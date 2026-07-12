@@ -13,12 +13,18 @@ type GoogleClaims = {
 };
 
 export async function verifyGoogleIdToken(idToken: string) {
-  if (!env.GOOGLE_CLIENT_ID) {
+  const audiences = [
+    env.GOOGLE_CLIENT_ID,
+    env.GOOGLE_ANDROID_CLIENT_ID,
+    env.GOOGLE_IOS_CLIENT_ID
+  ].filter((value): value is string => Boolean(value));
+
+  if (!audiences.length) {
     throw new AppError("Google sign-in is not ready yet.", 503, "GOOGLE_AUTH_NOT_CONFIGURED");
   }
 
   const { payload } = await jwtVerify(idToken, googleJwks, {
-    audience: env.GOOGLE_CLIENT_ID,
+    audience: audiences,
     issuer: ["https://accounts.google.com", "accounts.google.com"]
   });
   const claims = payload as GoogleClaims;

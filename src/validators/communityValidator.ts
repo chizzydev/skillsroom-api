@@ -23,7 +23,25 @@ export const chatMessageQuerySchema = z.object({
   before: z.string().datetime({ offset: true }).optional(),
   after: z.string().datetime({ offset: true }).optional(),
   cursor: z.string().trim().min(8).max(240).regex(/^[A-Za-z0-9_-]+$/).optional(),
-  limit: z.coerce.number().int().min(1).max(100).optional()
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+  view: z.enum(["full", "list"]).optional()
+});
+
+export const chatMessageDetailQuerySchema = z.object({
+  include: z
+    .string()
+    .trim()
+    .max(80)
+    .optional()
+    .transform((value) => value
+      ? value.split(",").map((item) => item.trim()).filter(Boolean)
+      : ["all"])
+    .pipe(z.array(z.enum(["attachments", "poll", "thread", "all"])).min(1).max(4))
+});
+
+export const chatThreadQuerySchema = z.object({
+  cursor: z.string().trim().min(8).max(240).regex(/^[A-Za-z0-9_-]+$/).optional(),
+  limit: z.coerce.number().int().min(1).max(80).optional()
 });
 
 export const chatMessageSearchQuerySchema = z.object({
@@ -216,6 +234,29 @@ export const chatPushSubscriptionSchema = z.object({
   endpoint: z.string().url().max(2048),
   keys: z.record(z.string(), z.string()).default({}),
   enabled: z.coerce.boolean().default(true)
+});
+
+export const mobilePushDeviceSchema = z.object({
+  push_token: z
+    .string()
+    .trim()
+    .min(20)
+    .max(512)
+    .regex(/^(Expo|Exponent)PushToken\[[^\]]+\]$/, "Use a valid Expo push token."),
+  platform: z.enum(["android", "ios"]),
+  device_id: z.string().trim().min(2).max(160).optional(),
+  installation_id: z.string().trim().min(2).max(160).optional(),
+  app_version: z.string().trim().min(1).max(80).optional(),
+  enabled: z.coerce.boolean().default(true)
+});
+
+export const mobilePushDeviceDisableSchema = z.object({
+  push_token: z
+    .string()
+    .trim()
+    .min(20)
+    .max(512)
+    .regex(/^(Expo|Exponent)PushToken\[[^\]]+\]$/, "Use a valid Expo push token.")
 });
 
 export const blockedChatUserParamsSchema = z.object({
@@ -466,3 +507,4 @@ export const createFeedItemSchema = z.object({
   event_type: z.string().trim().min(2).max(80),
   match_room_id: z.string().uuid().optional()
 });
+

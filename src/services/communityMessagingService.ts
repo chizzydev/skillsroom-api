@@ -3,7 +3,7 @@ import { dbPool } from "../config/db.js";
 import { env } from "../config/env.js";
 import { appUserQueries } from "../db/queries/appUserQueries.js";
 import { communityQueries } from "../db/queries/communityQueries.js";
-import { communityMessagingQueries, type ChatAttachment, type ChatChannel, type ChatDmRequest, type ChatMessage, type ChatPinnedMessage, type ChatPoll, type ChatPresence, type ChatUserBlock } from "../db/queries/communityMessagingQueries.js";
+import { communityMessagingQueries, type ChatAttachment, type ChatChannel, type ChatChannelAccess, type ChatDmRequest, type ChatMessage, type ChatMessageListSummary, type ChatPinnedMessage, type ChatPoll, type ChatPresence, type ChatUserBlock } from "../db/queries/communityMessagingQueries.js";
 import { gameQueries } from "../db/queries/gameQueries.js";
 import { matchRoomQueries } from "../db/queries/matchRoomQueries.js";
 import { profileQueries } from "../db/queries/profileQueries.js";
@@ -16,6 +16,7 @@ import { AppError } from "../utils/AppError.js";
 import { normalizeUsername } from "../utils/identity.js";
 import { logger } from "../utils/logger.js";
 import { chatPushNotificationService } from "./chatPushNotificationService.js";
+import { chatMediaStorageService } from "./chatMediaStorageService.js";
 import { realtimeEventService } from "./realtimeEventService.js";
 import { securityEventService } from "./securityEventService.js";
 
@@ -28,6 +29,29 @@ const URL_WINDOW_MS = 10 * 60_000;
 const URL_LIMIT = 2;
 const NEW_ACCOUNT_COOLDOWN_MS = 10 * 60_000;
 const ALLOWED_REACTIONS = new Set(["like", "gg", "fire", "clap", "trophy", "heart", "laugh", "wow", "sad", "angry", "hundred", "game"]);
+const MESSAGE_LIST_SIDE_EFFECT_THROTTLE_MS = 10_000;
+const CHAT_SIDE_EFFECT_CONCURRENCY = 1;
+const CHAT_READ_CACHE_TTL_MS = 30_000;
+const CHAT_PERSONALIZED_READ_CACHE_TTL_MS = 15_000;
+const messageListSideEffectRuns = new Map<string, number>();
+const presenceCountCache = new Map<string, { onlineCount: number; updatedAt: number }>();
+const channelMemberIdsCache = new Map<string, { userIds: string[]; updatedAt: number }>();
+const channelListCache = new Map<string, { expiresAt: number; value: ChatChannel[] }>();
+const channelListInFlight = new Map<string, Promise<ChatChannel[]>>();
+const dmRequestListCache = new Map<string, { expiresAt: number; value: ChatDmRequest[] }>();
+const dmRequestListInFlight = new Map<string, Promise<ChatDmRequest[]>>();
+const latestListCache = new Map<string, { channelId: string; expiresAt: number; value: ChatListPayload }>();
+const latestListInFlight = new Map<string, Promise<ChatListPayload>>();
+const latestListVersions = new Map<string, number>();
+const personalizedListCache = new Map<string, { channelId: string; expiresAt: number; value: ChatListPayload }>();
+const searchPageCache = new Map<string, { channelId: string; expiresAt: number; value: ChatSearchPayload }>();
+const searchPageInFlight = new Map<string, Promise<ChatSearchPayload>>();
+const mediaPageCache = new Map<string, { channelId: string; expiresAt: number; value: { attachments: AttachmentView[]; page_info: { has_more: boolean; next_before: string | null } } }>();
+const threadPageCache = new Map<string, { channelId: string; expiresAt: number; value: { root_message_id: string; messages: Array<MessageView | MessageListView>; page_info?: { has_older: boolean; older_cursor: string | null } } }>();
+const chatSideEffectQueue: Array<() => Promise<void>> = [];
+const pendingChannelLastMessages = new Map<string, { channelId: string; messageId: string; messageCreatedAt: string }>();
+let channelLastMessageDrainQueued = false;
+let activeChatSideEffects = 0;
 
 const blockedMessagePhrases = [
   "free money",
@@ -48,6 +72,59 @@ type MessageView = Omit<ChatMessage, "body_hash" | "metadata"> & {
   poll: ChatPoll | null;
 };
 
+type ChatListPayload = {
+  channel: ChatChannel;
+  messages: MessageListView[];
+  pinned_messages: PinnedMessageView[];
+  presence: ReturnType<typeof presenceSummary>;
+  page_info: { has_older: boolean; older_cursor: string | null };
+  read_boundary: string | null;
+};
+
+type ChatSearchPayload = {
+  channel: ChatChannel;
+  messages: MessageListView[];
+  page_info: { has_more: boolean; next_cursor: string | null };
+};
+
+type MessageListView = {
+  id: string;
+  channel_id: string;
+  sender_user_id: string | null;
+  sender_username: string | null;
+  sender_display_name: string | null;
+  sender_label: string;
+  message_kind: ChatMessage["message_kind"];
+  status: ChatMessage["status"];
+  body: string;
+  client_message_id: string | null;
+  created_at: string;
+  updated_at: string;
+  edited_at: string | null;
+  edit_count: number;
+  editable_until: string | null;
+  reply_to_message_id: string | null;
+  reply_to_body: string | null;
+  reply_to_status: ChatMessage["reply_to_status"];
+  reply_to_sender_user_id: string | null;
+  reply_to_sender_label: string | null;
+  thread_root_message_id: string | null;
+  reactions: ChatMessage["reactions"];
+  mentions: ChatMessage["mentions"];
+  link_preview: JsonRecord;
+  bookmarked_by_me: boolean;
+  thread_reply_count: number;
+  view: "list";
+  attachment_count: number;
+  attachment_preview: JsonRecord | null;
+  has_attachments: boolean;
+  has_poll: boolean;
+  poll_summary: JsonRecord | null;
+};
+
+type InlineMessageListSummary = ChatMessage & Partial<Omit<ChatMessageListSummary, "message_id">>;
+
+type MessageHydrationInclude = "attachments" | "poll" | "thread" | "all";
 type AttachmentView = Pick<ChatAttachment, "id" | "channel_id" | "message_id" | "attachment_type" | "status" | "mime_type" | "byte_size" | "width" | "height" | "original_name" | "alt_text" | "created_at"> & {
   uploader_label: string;
 };
@@ -72,7 +149,189 @@ type PinnedMessageView = Omit<ChatPinnedMessage, "metadata"> & {
   sender_label: string;
 };
 
+type DbPoolClient = Queryable & { release: () => void };
+
 type MessageCursor = { created_at: string; id: string };
+
+function runNextChatSideEffect() {
+  while (activeChatSideEffects < CHAT_SIDE_EFFECT_CONCURRENCY && chatSideEffectQueue.length) {
+    const task = chatSideEffectQueue.shift()!;
+    activeChatSideEffects += 1;
+    task()
+      .catch((error) => {
+        logger.warn({ err: error }, "Queued chat side effect failed.");
+      })
+      .finally(() => {
+        activeChatSideEffects -= 1;
+        runNextChatSideEffect();
+      });
+  }
+}
+
+function enqueueChatSideEffect(task: () => Promise<void>) {
+  chatSideEffectQueue.push(task);
+  runNextChatSideEffect();
+}
+
+function cachePresenceCount(channelId: string, onlineCount: number) {
+  presenceCountCache.set(channelId, { onlineCount, updatedAt: Date.now() });
+  if (presenceCountCache.size > 5_000) {
+    const expiry = Date.now() - 5 * 60_000;
+    for (const [key, value] of presenceCountCache) {
+      if (value.updatedAt < expiry) presenceCountCache.delete(key);
+    }
+  }
+}
+
+function cachedPresenceSummary(channel: ChatChannel) {
+  const cached = presenceCountCache.get(channel.id);
+  const onlineCount = cached && Date.now() - cached.updatedAt < 90_000
+    ? cached.onlineCount
+    : typeof channel.online_count === "number"
+      ? channel.online_count
+      : 0;
+  return { online_count: onlineCount, active: [], typing: [] };
+}
+
+async function cachedChannelMemberUserIds(channelId: string) {
+  const cached = channelMemberIdsCache.get(channelId);
+  if (cached && Date.now() - cached.updatedAt < 30_000) return cached.userIds;
+  const userIds = await communityMessagingQueries.listChannelMemberUserIds(channelId);
+  channelMemberIdsCache.set(channelId, { userIds, updatedAt: Date.now() });
+  if (channelMemberIdsCache.size > 2_000) {
+    const expiry = Date.now() - 2 * 60_000;
+    for (const [key, value] of channelMemberIdsCache) {
+      if (value.updatedAt < expiry) channelMemberIdsCache.delete(key);
+    }
+  }
+  return userIds;
+}
+
+async function cachedChannelsForUser(userId: string, db: Queryable = dbPool) {
+  const cached = channelListCache.get(userId);
+  if (cached && cached.expiresAt > Date.now()) return cached.value;
+  const inFlight = channelListInFlight.get(userId);
+  if (inFlight) return inFlight;
+  const promise = communityMessagingQueries.listChannelsForUser(userId, db);
+  channelListInFlight.set(userId, promise);
+  try {
+    const value = await promise;
+    channelListCache.set(userId, { expiresAt: Date.now() + CHAT_READ_CACHE_TTL_MS, value });
+    return value;
+  } finally {
+    channelListInFlight.delete(userId);
+  }
+}
+
+async function cachedDmRequestsForUser(userId: string, db: Queryable = dbPool) {
+  const cached = dmRequestListCache.get(userId);
+  if (cached && cached.expiresAt > Date.now()) return cached.value;
+  const inFlight = dmRequestListInFlight.get(userId);
+  if (inFlight) return inFlight;
+  const promise = communityMessagingQueries.listDmRequestsForUser(userId, db);
+  dmRequestListInFlight.set(userId, promise);
+  try {
+    const value = await promise;
+    dmRequestListCache.set(userId, { expiresAt: Date.now() + CHAT_READ_CACHE_TTL_MS, value });
+    return value;
+  } finally {
+    dmRequestListInFlight.delete(userId);
+  }
+}
+
+function invalidateUserChatBootstrapCache(userId: string) {
+  channelListCache.delete(userId);
+  dmRequestListCache.delete(userId);
+  channelListInFlight.delete(userId);
+  dmRequestListInFlight.delete(userId);
+}
+
+function latestListCacheKey(input: { channelId: string; limit: number; pageKey?: string }) {
+  return `${input.channelId}:${input.limit}:${input.pageKey ?? "latest"}`;
+}
+
+function pruneLatestListCache(now = Date.now()) {
+  for (const [key, entry] of latestListCache) {
+    if (entry.expiresAt <= now) latestListCache.delete(key);
+  }
+  for (const [key, entry] of personalizedListCache) {
+    if (entry.expiresAt <= now) personalizedListCache.delete(key);
+  }
+  for (const [key, entry] of searchPageCache) {
+    if (entry.expiresAt <= now) searchPageCache.delete(key);
+  }
+  for (const [key, entry] of mediaPageCache) {
+    if (entry.expiresAt <= now) mediaPageCache.delete(key);
+  }
+  for (const [key, entry] of threadPageCache) {
+    if (entry.expiresAt <= now) threadPageCache.delete(key);
+  }
+  const totalCacheEntries = latestListCache.size + personalizedListCache.size + searchPageCache.size + mediaPageCache.size + threadPageCache.size;
+  if (totalCacheEntries <= 5_000) return;
+  const trimUntil = now - 30_000;
+  for (const cache of [latestListCache, personalizedListCache, searchPageCache, mediaPageCache, threadPageCache]) {
+    for (const [key, entry] of cache) {
+      if (entry.expiresAt <= trimUntil) cache.delete(key);
+    }
+  }
+}
+
+function invalidateLatestListCache(channelId: string) {
+  latestListVersions.set(channelId, (latestListVersions.get(channelId) ?? 0) + 1);
+  for (const [key, entry] of latestListCache) {
+    if (entry.channelId === channelId) latestListCache.delete(key);
+  }
+  for (const [key, entry] of personalizedListCache) {
+    if (entry.channelId === channelId) personalizedListCache.delete(key);
+  }
+  for (const [key, entry] of searchPageCache) {
+    if (entry.channelId === channelId) searchPageCache.delete(key);
+  }
+  for (const [key, entry] of mediaPageCache) {
+    if (entry.channelId === channelId) mediaPageCache.delete(key);
+  }
+  for (const [key, entry] of threadPageCache) {
+    if (entry.channelId === channelId) threadPageCache.delete(key);
+  }
+  for (const key of latestListInFlight.keys()) {
+    if (key.startsWith(`${channelId}:`)) latestListInFlight.delete(key);
+  }
+  for (const key of searchPageInFlight.keys()) {
+    if (key.startsWith(`${channelId}:`)) searchPageInFlight.delete(key);
+  }
+}
+
+async function personalizeLatestListPayload(payload: ChatListPayload, channel: ChatChannel, actor: AuthenticatedUser, db: Queryable, cacheKey: string) {
+  const personalizedKey = `${cacheKey}:${actor.id}`;
+  const cached = personalizedListCache.get(personalizedKey);
+  if (cached && cached.expiresAt > Date.now()) return cached.value;
+
+  const messageIds = payload.messages.map((message) => message.id);
+  const [bookmarks, reactionMemberships] = await Promise.all([
+    communityMessagingQueries.bookmarkedMessageIds(actor.id, messageIds, db),
+    communityMessagingQueries.reactionMembershipForMessages(actor.id, messageIds, db)
+  ]);
+  const value = {
+    ...payload,
+    channel,
+    messages: payload.messages.map((message) => {
+      const myReactions = reactionMemberships.get(message.id) ?? new Set<string>();
+      return {
+        ...message,
+        bookmarked_by_me: bookmarks.has(message.id),
+        reactions: (message.reactions ?? []).map((reaction) => {
+          if (!reaction || typeof reaction !== "object" || !("reaction" in reaction)) return reaction;
+          const reactionName = String((reaction as { reaction?: unknown }).reaction ?? "");
+          return { ...reaction, reacted_by_me: myReactions.has(reactionName) };
+        }) as ChatMessage["reactions"]
+      };
+    }),
+    read_boundary: channel.membership_last_read_at ?? null
+  };
+  personalizedListCache.set(personalizedKey, { channelId: channel.id, expiresAt: Date.now() + CHAT_PERSONALIZED_READ_CACHE_TTL_MS, value });
+  pruneLatestListCache();
+  return value;
+}
 
 function encodeMessageCursor(message: Pick<ChatMessage, "created_at" | "id">) {
   return Buffer.from(JSON.stringify({ created_at: message.created_at, id: message.id } satisfies MessageCursor))
@@ -186,6 +445,92 @@ async function messageViews(messages: ChatMessage[], db: Queryable, viewerUserId
   }));
 }
 
+function inlineMessageListSummary(message: ChatMessage): ChatMessageListSummary | null {
+  const summary = message as InlineMessageListSummary;
+  if (
+    summary.attachment_count === undefined ||
+    summary.thread_reply_count === undefined ||
+    summary.bookmarked_by_me === undefined ||
+    summary.poll_summary === undefined
+  ) {
+    return null;
+  }
+
+  return {
+    message_id: message.id,
+    attachment_count: Number(summary.attachment_count ?? 0),
+    attachment_preview: summary.attachment_preview ?? null,
+    thread_reply_count: Number(summary.thread_reply_count ?? 0),
+    bookmarked_by_me: Boolean(summary.bookmarked_by_me),
+    reactions: Array.isArray(message.reactions) ? message.reactions : [],
+    poll_summary: summary.poll_summary ?? null
+  };
+}
+
+async function messageListViews(messages: ChatMessage[], db: Queryable, viewerUserId?: string | null): Promise<MessageListView[]> {
+  const ids = messages.map((message) => message.id);
+  const inlineSummaries = messages.map(inlineMessageListSummary);
+  const summaries = inlineSummaries.every((summary): summary is ChatMessageListSummary => Boolean(summary))
+    ? new Map(inlineSummaries.map((summary) => [summary.message_id, summary]))
+    : await communityMessagingQueries.messageListSummariesForMessages(ids, viewerUserId, db);
+
+  return messages.map((message) => {
+    const summary = summaries.get(message.id);
+    const pollSummary = summary?.poll_summary ?? null;
+    const deleted = message.status === "deleted";
+    return {
+      id: message.id,
+      channel_id: message.channel_id,
+      sender_user_id: message.sender_user_id,
+      sender_username: message.sender_username ?? null,
+      sender_display_name: message.sender_display_name ?? null,
+      sender_label: safeSenderLabel(message),
+      message_kind: message.message_kind,
+      status: message.status,
+      body: deleted ? "This message was deleted." : message.body,
+      client_message_id: message.client_message_id,
+      created_at: message.created_at,
+      updated_at: message.updated_at,
+      edited_at: message.edited_at,
+      edit_count: message.edit_count,
+      editable_until: !deleted && message.message_kind === "user"
+        ? new Date(new Date(message.created_at).getTime() + env.CHAT_MESSAGE_EDIT_WINDOW_MINUTES * 60_000).toISOString()
+        : null,
+      reply_to_message_id: message.reply_to_message_id,
+      reply_to_body: message.reply_to_body ?? null,
+      reply_to_status: message.reply_to_status ?? null,
+      reply_to_sender_user_id: message.reply_to_sender_user_id ?? null,
+      reply_to_sender_label: message.reply_to_sender_label ?? null,
+      thread_root_message_id: message.thread_root_message_id ?? null,
+      mentions: deleted ? [] : message.mentions,
+      link_preview: deleted ? {} : message.link_preview,
+      bookmarked_by_me: Boolean(summary?.bookmarked_by_me),
+      thread_reply_count: summary?.thread_reply_count ?? 0,
+      view: "list",
+      reactions: deleted ? [] : summary?.reactions ?? [],
+      attachment_count: deleted ? 0 : summary?.attachment_count ?? 0,
+      attachment_preview: deleted ? null : summary?.attachment_preview ?? null,
+      has_attachments: !deleted && Boolean(summary?.attachment_count),
+      has_poll: !deleted && Boolean(pollSummary),
+      poll_summary: deleted ? null : pollSummary
+    } satisfies MessageListView;
+  });
+}
+
+async function messageDetailView(message: ChatMessage, db: Queryable, viewerUserId?: string | null, include: MessageHydrationInclude[] = ["all"]): Promise<MessageView> {
+  const wantsAll = include.includes("all");
+  const [attachments, threadCounts, bookmarks, polls] = await Promise.all([
+    wantsAll || include.includes("attachments") ? communityMessagingQueries.listAttachmentsForMessages([message.id], db) : Promise.resolve([]),
+    wantsAll || include.includes("thread") ? communityMessagingQueries.threadReplyCounts([message.id], db) : Promise.resolve(new Map<string, number>()),
+    viewerUserId ? communityMessagingQueries.bookmarkedMessageIds(viewerUserId, [message.id], db) : Promise.resolve(new Set<string>()),
+    viewerUserId && (wantsAll || include.includes("poll")) ? communityMessagingQueries.listPollsForMessages([message.id], viewerUserId, db) : Promise.resolve([])
+  ]);
+  return messageView(message, attachments, {
+    bookmarked: bookmarks.has(message.id),
+    threadReplyCount: threadCounts.get(message.id) ?? 0,
+    poll: polls[0] ?? null
+  });
+}
 function presenceView(row: ChatPresence): PresenceView {
   const rest = withoutMetadata(row);
   const now = Date.now();
@@ -266,6 +611,14 @@ function activeLockdown(channel: ChatChannel) {
 
 async function enforceChannelSendControls(channel: ChatChannel, actor: AuthenticatedUser, db: Queryable) {
   if (isModerator(actor)) return;
+  const lastMessage = channel.slow_mode_seconds > 0
+    ? await communityMessagingQueries.findLastVisibleMessageByUser({ channelId: channel.id, senderUserId: actor.id }, db)
+    : null;
+  enforceChannelSendControlsFromLastMessage(channel, actor, lastMessage?.created_at ?? null);
+}
+
+function enforceChannelSendControlsFromLastMessage(channel: ChatChannel, actor: AuthenticatedUser, lastMessageCreatedAt?: string | null) {
+  if (isModerator(actor)) return;
   const lockdownUntil = activeLockdown(channel);
   if (lockdownUntil) {
     throw new AppError(
@@ -276,9 +629,8 @@ async function enforceChannelSendControls(channel: ChatChannel, actor: Authentic
     );
   }
   if (channel.slow_mode_seconds > 0) {
-    const lastMessage = await communityMessagingQueries.findLastVisibleMessageByUser({ channelId: channel.id, senderUserId: actor.id }, db);
-    if (lastMessage) {
-      const nextAllowedAt = new Date(new Date(lastMessage.created_at).getTime() + channel.slow_mode_seconds * 1000);
+    if (lastMessageCreatedAt) {
+      const nextAllowedAt = new Date(new Date(lastMessageCreatedAt).getTime() + channel.slow_mode_seconds * 1000);
       if (nextAllowedAt.getTime() > Date.now()) {
         throw new AppError(
           `Slow mode is on. You can send again in ${Math.ceil((nextAllowedAt.getTime() - Date.now()) / 1000)} seconds.`,
@@ -410,17 +762,65 @@ async function ensureActor(actor: AuthenticatedUser, db: Queryable) {
   return appUser;
 }
 
-async function requireChannelAccess(channelIdOrSlug: string, actor: AuthenticatedUser, db: Queryable) {
-  const channel = channelIdOrSlug === GLOBAL_LOBBY_SLUG
-    ? await communityMessagingQueries.findChannelBySlug(GLOBAL_LOBBY_SLUG, db)
-    : isUuid(channelIdOrSlug)
-      ? await communityMessagingQueries.findChannelById(channelIdOrSlug, db)
-      : await communityMessagingQueries.findChannelBySlug(channelIdOrSlug, db);
+function assertActiveChatActor(actor: AuthenticatedUser) {
+  if (actor.status !== "active") {
+    throw new AppError("Your account is not active for community messaging.", 403, "CHAT_ACCOUNT_NOT_ACTIVE");
+  }
+}
+
+type RequireChannelAccessOptions = {
+  enrichChannel?: boolean;
+  autoJoin?: boolean;
+};
+
+async function requireChannelAccess(
+  channelIdOrSlug: string,
+  actor: AuthenticatedUser,
+  db: Queryable,
+  options: RequireChannelAccessOptions = {}
+) {
+  const fastReadOnlyAccess = options.enrichChannel === false && options.autoJoin === false;
+  let channel = fastReadOnlyAccess
+    ? await communityMessagingQueries.findChannelAccess(
+        isUuid(channelIdOrSlug)
+          ? { channelId: channelIdOrSlug, userId: actor.id }
+          : { slug: channelIdOrSlug, userId: actor.id },
+        db
+      )
+    : channelIdOrSlug === GLOBAL_LOBBY_SLUG
+      ? await communityMessagingQueries.findChannelBySlug(GLOBAL_LOBBY_SLUG, db)
+      : isUuid(channelIdOrSlug)
+        ? await communityMessagingQueries.findChannelById(channelIdOrSlug, db)
+        : await communityMessagingQueries.findChannelBySlug(channelIdOrSlug, db);
 
   if (!channel) throw new AppError("Chat channel was not found.", 404, "CHAT_CHANNEL_NOT_FOUND");
   if (!canUseChannel(channel)) throw new AppError("This chat channel is not available.", 409, "CHAT_CHANNEL_UNAVAILABLE");
 
-  let membership = await communityMessagingQueries.findMembership(channel.id, actor.id, db);
+  const canUseFastMembership =
+    fastReadOnlyAccess &&
+    channel.channel_type !== "tournament" &&
+    channel.channel_type !== "match_room";
+  const accessChannel = channel as ChatChannelAccess;
+  let membership = canUseFastMembership && accessChannel.membership_id
+    ? {
+        id: accessChannel.membership_id,
+        channel_id: channel.id,
+        user_id: actor.id,
+        role: channel.membership_role ?? "member",
+        status: channel.membership_status ?? "active",
+        muted_until: accessChannel.membership_muted_until ?? null,
+        last_read_message_id: null,
+        last_read_at: channel.membership_last_read_at ?? null,
+        last_seen_at: channel.membership_last_seen_at ?? null,
+        notification_level: channel.membership_notification_level ?? "all",
+        dm_notification_level: channel.membership_dm_notification_level ?? "all",
+        push_enabled: channel.membership_push_enabled ?? true,
+        metadata: {},
+        joined_at: channel.created_at,
+        left_at: null,
+        updated_at: channel.updated_at
+      }
+    : await communityMessagingQueries.findMembership(channel.id, actor.id, db);
   const operator = isOperator(actor);
   let targetAccess = false;
 
@@ -453,7 +853,7 @@ async function requireChannelAccess(channelIdOrSlug: string, actor: Authenticate
     targetAccess ||
     operator;
 
-  if (!membership && shouldAutoJoin) {
+  if (!membership && shouldAutoJoin && options.autoJoin !== false) {
     membership = await communityMessagingQueries.upsertMembership(
       { channelId: channel.id, userId: actor.id, metadata: { source: "channel_access", channel_type: channel.channel_type } },
       db
@@ -468,7 +868,13 @@ async function requireChannelAccess(channelIdOrSlug: string, actor: Authenticate
     throw new AppError("You cannot access this chat channel.", 403, "CHAT_CHANNEL_FORBIDDEN");
   }
 
-  if (membership?.status === "muted" && membership.muted_until && new Date(membership.muted_until).getTime() > Date.now()) {
+  const muted = Boolean(membership?.status === "muted" && membership.muted_until && new Date(membership.muted_until).getTime() > Date.now());
+
+  if (options.enrichChannel === false) {
+    return { channel, membership, muted };
+  }
+
+  if (muted) {
     const enrichedChannel = (await communityMessagingQueries.listChannelsForUser(actor.id, db))
       .find((item) => item.id === channel.id) ?? channel;
     return { channel: enrichedChannel, membership, muted: true };
@@ -477,6 +883,269 @@ async function requireChannelAccess(channelIdOrSlug: string, actor: Authenticate
   const enrichedChannel = (await communityMessagingQueries.listChannelsForUser(actor.id, db))
     .find((item) => item.id === channel.id) ?? channel;
   return { channel: enrichedChannel, membership, muted: false };
+}
+
+function recordMessageListSideEffects(input: {
+  channelId: string;
+  userId: string;
+  lastMessageId?: string | null;
+}) {
+  const key = `${input.channelId}:${input.userId}`;
+  const now = Date.now();
+  const lastRun = messageListSideEffectRuns.get(key) ?? 0;
+  if (now - lastRun < MESSAGE_LIST_SIDE_EFFECT_THROTTLE_MS) return;
+  if (messageListSideEffectRuns.size > 10_000) {
+    for (const [entryKey, timestamp] of messageListSideEffectRuns) {
+      if (now - timestamp > MESSAGE_LIST_SIDE_EFFECT_THROTTLE_MS * 6) {
+        messageListSideEffectRuns.delete(entryKey);
+      }
+    }
+  }
+  messageListSideEffectRuns.set(key, now);
+
+  enqueueChatSideEffect(async () => {
+    let client: DbPoolClient | null = null;
+    try {
+      client = await dbPool.connect();
+      if (input.lastMessageId) {
+        await communityMessagingQueries.markRead(
+          { channelId: input.channelId, userId: input.userId, messageId: input.lastMessageId },
+          client
+        );
+      }
+      await communityMessagingQueries.upsertPresence(
+        { channelId: input.channelId, userId: input.userId, metadata: { source: "list_messages" } },
+        client
+      );
+    } catch (error) {
+      logger.warn({ err: error, channelId: input.channelId, userId: input.userId }, "Chat message-list side effects failed.");
+    } finally {
+      client?.release();
+    }
+  });
+}
+
+async function latestListPayload(
+  channel: ChatChannel,
+  actor: AuthenticatedUser,
+  limit: number,
+  db: Queryable = dbPool,
+  page: { before?: string | null; cursorCreatedAt?: string | null; cursorId?: string | null } = {}
+): Promise<ChatListPayload> {
+  const pageKey = page.cursorCreatedAt && page.cursorId
+    ? `cursor:${page.cursorCreatedAt}:${page.cursorId}`
+    : page.before
+      ? `before:${page.before}`
+      : "latest";
+  const cacheKey = latestListCacheKey({ channelId: channel.id, limit, pageKey });
+  const now = Date.now();
+  const cached = latestListCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    return personalizeLatestListPayload(cached.value, channel, actor, db, cacheKey);
+  }
+
+  const inFlight = latestListInFlight.get(cacheKey);
+  if (inFlight) {
+    return personalizeLatestListPayload(await inFlight, channel, actor, db, cacheKey);
+  }
+
+  const version = latestListVersions.get(channel.id) ?? 0;
+  const promise = (async () => {
+    const messages = await communityMessagingQueries.listMessages({
+      channelId: channel.id,
+      limit: limit + 1,
+      before: page.before ?? null,
+      cursorCreatedAt: page.cursorCreatedAt ?? null,
+      cursorId: page.cursorId ?? null,
+      viewerUserId: null,
+      lightweight: true
+    }, db);
+    const hasOlder = messages.length > limit;
+    const visibleMessages = hasOlder ? messages.slice(1) : messages;
+    const value: ChatListPayload = {
+      channel,
+      messages: await messageListViews(visibleMessages, db, null),
+      pinned_messages: [],
+      presence: cachedPresenceSummary(channel),
+      page_info: {
+        has_older: hasOlder,
+        older_cursor: hasOlder && visibleMessages.length ? encodeMessageCursor(visibleMessages[0]!) : null
+      },
+      read_boundary: null
+    };
+    if ((latestListVersions.get(channel.id) ?? 0) === version) {
+      latestListCache.set(cacheKey, { channelId: channel.id, expiresAt: Date.now() + CHAT_READ_CACHE_TTL_MS, value });
+      pruneLatestListCache();
+    }
+    return value;
+  })();
+
+  latestListInFlight.set(cacheKey, promise);
+  try {
+    return personalizeLatestListPayload(await promise, channel, actor, db, cacheKey);
+  } finally {
+    latestListInFlight.delete(cacheKey);
+  }
+}
+
+function prewarmChatBootstrapChannels(channels: ChatChannel[], activeChannel: ChatChannel, actor: AuthenticatedUser, limit: number) {
+  const candidates = channels
+    .filter((channel) => channel.id !== activeChannel.id && canUseChannel(channel))
+    .sort((left, right) => {
+      if (left.slug === GLOBAL_LOBBY_SLUG) return -1;
+      if (right.slug === GLOBAL_LOBBY_SLUG) return 1;
+      return (right.unread_count ?? 0) - (left.unread_count ?? 0);
+    })
+    .slice(0, 2);
+
+  for (const channel of candidates) {
+    void latestListPayload(channel, actor, limit).catch((error) => {
+      logger.debug({ err: error, channelId: channel.id, userId: actor.id }, "Chat bootstrap prewarm skipped.");
+    });
+  }
+}
+
+function prewarmOlderMessagePage(channel: ChatChannel, actor: AuthenticatedUser, limit: number, olderCursor: string | null) {
+  const cursor = decodeMessageCursor(olderCursor);
+  if (!cursor) return;
+  void latestListPayload(channel, actor, limit, dbPool, {
+    cursorCreatedAt: cursor.created_at,
+    cursorId: cursor.id
+  }).catch((error) => {
+    logger.debug({ err: error, channelId: channel.id, userId: actor.id }, "Chat older-page prewarm skipped.");
+  });
+}
+
+function scheduleChatBootstrapPrewarm(channels: ChatChannel[], activeChannel: ChatChannel, actor: AuthenticatedUser, limit: number, olderCursor: string | null) {
+  const timer = setTimeout(() => {
+    prewarmOlderMessagePage(activeChannel, actor, limit, olderCursor);
+    prewarmChatBootstrapChannels(channels, activeChannel, actor, limit);
+  }, 0);
+  timer.unref?.();
+}
+
+async function searchListPayload(
+  channel: ChatChannel,
+  actor: AuthenticatedUser,
+  filters: {
+    q?: string | null;
+    user?: string | null;
+    dateFrom?: string | null;
+    dateTo?: string | null;
+    mentions?: "any" | "me" | null;
+    links?: boolean | null;
+    pinned?: boolean | null;
+    cursor?: MessageCursor | null;
+    limit: number;
+  },
+  db: Queryable
+): Promise<ChatSearchPayload> {
+  const query = filters.q?.trim() ?? "";
+  const cacheKey = [
+    channel.id,
+    filters.limit,
+    query.toLowerCase(),
+    filters.user?.trim().toLowerCase() ?? "",
+    filters.dateFrom ?? "",
+    filters.dateTo ?? "",
+    filters.mentions ?? "",
+    filters.links ? "links" : "",
+    filters.pinned ? "pinned" : "",
+    filters.cursor?.created_at ?? "",
+    filters.cursor?.id ?? ""
+  ].join(":");
+  const cached = searchPageCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) return cached.value;
+  const inFlight = searchPageInFlight.get(cacheKey);
+  if (inFlight) return inFlight;
+
+  const promise = (async () => {
+    const messages = await communityMessagingQueries.searchMessages({
+      channelId: channel.id,
+      viewerUserId: actor.id,
+      query: filters.q,
+      sender: filters.user,
+      dateFrom: filters.dateFrom ? `${filters.dateFrom}T00:00:00.000Z` : null,
+      dateToExclusive: nextDay(filters.dateTo),
+      mentions: filters.mentions,
+      links: filters.links,
+      pinned: filters.pinned,
+      cursorCreatedAt: filters.cursor?.created_at,
+      cursorId: filters.cursor?.id,
+      limit: filters.limit + 1
+    }, db);
+    const hasMore = messages.length > filters.limit;
+    const visibleMessages = hasMore ? messages.slice(0, filters.limit) : messages;
+    const value: ChatSearchPayload = {
+      channel,
+      messages: await messageListViews(visibleMessages, db, actor.id),
+      page_info: {
+        has_more: hasMore,
+        next_cursor: hasMore && visibleMessages.length
+          ? encodeMessageCursor(visibleMessages[visibleMessages.length - 1]!)
+          : null
+      }
+    };
+    searchPageCache.set(cacheKey, { channelId: channel.id, expiresAt: Date.now() + CHAT_READ_CACHE_TTL_MS, value });
+    pruneLatestListCache();
+    return value;
+  })();
+
+  searchPageInFlight.set(cacheKey, promise);
+  try {
+    return await promise;
+  } finally {
+    searchPageInFlight.delete(cacheKey);
+  }
+}
+
+function recordChannelListSideEffects(actor: AuthenticatedUser) {
+  enqueueChatSideEffect(async () => {
+    let client: DbPoolClient | null = null;
+    try {
+      client = await dbPool.connect();
+      await client.query("BEGIN");
+      await ensureActor(actor, client);
+      const lobby = await communityMessagingQueries.findChannelBySlug(GLOBAL_LOBBY_SLUG, client);
+      if (lobby) {
+        await communityMessagingQueries.upsertMembership(
+          { channelId: lobby.id, userId: actor.id, metadata: { source: "channel_list" } },
+          client
+        );
+      }
+      const games = await gameQueries.listActive(client);
+      for (const game of games) {
+        await ensureTargetChannel(actor, { channelType: "game", gameId: game.id }, client);
+      }
+      await client.query("COMMIT");
+    } catch (error) {
+      await client?.query("ROLLBACK").catch(() => undefined);
+      logger.warn({ err: error, actorUserId: actor.id }, "Chat channel-list side effects failed.");
+    } finally {
+      client?.release();
+    }
+  });
+}
+
+function recordChannelLastMessageSideEffect(input: { channelId: string; messageId: string; messageCreatedAt: string }) {
+  const pending = pendingChannelLastMessages.get(input.channelId);
+  if (!pending || Date.parse(input.messageCreatedAt) >= Date.parse(pending.messageCreatedAt)) {
+    pendingChannelLastMessages.set(input.channelId, input);
+  }
+  if (channelLastMessageDrainQueued) return;
+  channelLastMessageDrainQueued = true;
+  enqueueChatSideEffect(async () => {
+    try {
+      const updates = Array.from(pendingChannelLastMessages.values());
+      pendingChannelLastMessages.clear();
+      for (const update of updates) {
+        await communityMessagingQueries.updateChannelLastMessage(update);
+      }
+    } finally {
+      channelLastMessageDrainQueued = false;
+      if (pendingChannelLastMessages.size) recordChannelLastMessageSideEffect(pendingChannelLastMessages.values().next().value!);
+    }
+  });
 }
 
 async function ensureTargetChannel(
@@ -553,9 +1222,16 @@ async function ensureTargetChannel(
 
 async function resolveMentions(body: string, db: Queryable) {
   const names = extractMentionNames(body);
+  if (!names.length) return [];
+  const users = await communityMessagingQueries.findPublicUsersByUsernames(names, db);
+  const usersByUsername = new Map(
+    users
+      .filter((user) => user.username)
+      .map((user) => [user.username!.toLowerCase(), user])
+  );
   const mentions: Array<{ userId: string; text: string; label: string }> = [];
   for (const name of names) {
-    const user = await communityMessagingQueries.findPublicUserByUsername(name, db);
+    const user = usersByUsername.get(name.toLowerCase());
     if (user?.user_id) {
       mentions.push({
         userId: user.user_id,
@@ -571,28 +1247,107 @@ export const communityMessagingService = {
   listChannels: async (actor: AuthenticatedUser) => {
     const client = await dbPool.connect();
     try {
-      await client.query("BEGIN");
-      await ensureActor(actor, client);
-      const lobby = await communityMessagingQueries.findChannelBySlug(GLOBAL_LOBBY_SLUG, client);
-      if (lobby) {
-        await communityMessagingQueries.upsertMembership(
-          { channelId: lobby.id, userId: actor.id, metadata: { source: "channel_list" } },
-          client
-        );
-      }
-      const games = await gameQueries.listActive(client);
-      for (const game of games) {
-        await ensureTargetChannel(actor, { channelType: "game", gameId: game.id }, client);
-      }
-      const channels = await communityMessagingQueries.listChannelsForUser(actor.id, client);
-      await client.query("COMMIT");
+      assertActiveChatActor(actor);
+      const channels = await cachedChannelsForUser(actor.id, client);
+      recordChannelListSideEffects(actor);
       return { channels };
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
     } finally {
       client.release();
     }
+  },
+
+  chatBootstrap: async (
+    actor: AuthenticatedUser,
+    input: { channel?: string | null; limit?: number; view?: "full" | "list" | null }
+  ) => {
+    assertActiveChatActor(actor);
+    const [channels, requests] = await Promise.all([
+      cachedChannelsForUser(actor.id),
+      cachedDmRequestsForUser(actor.id)
+    ]);
+    recordChannelListSideEffects(actor);
+
+    const activeChannel = channels.find((channel) => channel.slug === input.channel || channel.id === input.channel)
+      ?? channels.find((channel) => channel.slug === GLOBAL_LOBBY_SLUG)
+      ?? channels[0]
+      ?? null;
+
+    if (!activeChannel) {
+      return {
+        current_user: {
+          id: actor.id,
+          email: actor.email,
+          role: actor.role,
+          status: actor.status
+        },
+        channels,
+        active_channel: null,
+        messages: [],
+        pinned_messages: [],
+        presence: presenceSummary([]),
+        page_info: { has_older: false, older_cursor: null },
+        read_boundary: null,
+        dm_requests: requests.map(dmRequestView)
+      };
+    }
+
+    const limit = Math.min(Math.max(input.limit ?? 80, 1), 100);
+    const listView = input.view === "list";
+    if (listView) {
+      const payload = await latestListPayload(activeChannel, actor, limit);
+      scheduleChatBootstrapPrewarm(channels, activeChannel, actor, limit, payload.page_info.older_cursor);
+      const responseChannel = { ...activeChannel, unread_count: 0 };
+      return {
+        current_user: {
+          id: actor.id,
+          email: actor.email,
+          role: actor.role,
+          status: actor.status
+        },
+        channels: channels.map((channel) => channel.id === activeChannel.id ? responseChannel : channel),
+        active_channel: responseChannel,
+        messages: payload.messages,
+        pinned_messages: payload.pinned_messages,
+        presence: payload.presence,
+        page_info: payload.page_info,
+        read_boundary: payload.read_boundary,
+        dm_requests: requests.map(dmRequestView)
+      };
+    }
+    const messages = await communityMessagingQueries.listMessages({
+      channelId: activeChannel.id,
+      limit: limit + 1,
+      viewerUserId: actor.id,
+      lightweight: listView
+    });
+    const hasOlder = messages.length > limit;
+    const visibleMessages = hasOlder ? messages.slice(1) : messages;
+    const [pinnedMessages, presence, responseMessages] = await Promise.all([
+      listView ? Promise.resolve([]) : communityMessagingQueries.listPinnedMessages(activeChannel.id),
+      listView ? Promise.resolve([]) : communityMessagingQueries.listPresence(activeChannel.id),
+      listView ? messageListViews(visibleMessages, dbPool, actor.id) : messageViews(visibleMessages, dbPool, actor.id)
+    ]);
+
+    const responseChannel = { ...activeChannel, unread_count: 0 };
+    return {
+      current_user: {
+        id: actor.id,
+        email: actor.email,
+        role: actor.role,
+        status: actor.status
+      },
+      channels: channels.map((channel) => channel.id === activeChannel.id ? responseChannel : channel),
+      active_channel: responseChannel,
+      messages: responseMessages,
+      pinned_messages: pinnedMessages.map(pinnedMessageView),
+      presence: presenceSummary(presence),
+      page_info: {
+        has_older: hasOlder,
+        older_cursor: hasOlder && visibleMessages.length ? encodeMessageCursor(visibleMessages[0]!) : null
+      },
+      read_boundary: activeChannel.membership_last_read_at ?? null,
+      dm_requests: requests.map(dmRequestView)
+    };
   },
 
   channelControls: async (actor: AuthenticatedUser, channelIdOrSlug: string) => {
@@ -800,6 +1555,8 @@ export const communityMessagingService = {
         client
       );
       await client.query("COMMIT");
+      invalidateLatestListCache(channel.id);
+      invalidateUserChatBootstrapCache(actor.id);
       await securityEventService.record({
         event: "chat.channel.created",
         actor,
@@ -818,15 +1575,22 @@ export const communityMessagingService = {
   listMessages: async (
     actor: AuthenticatedUser,
     channelIdOrSlug: string,
-    filters: { before?: string | null; after?: string | null; cursor?: string | null; limit?: number }
+    filters: { before?: string | null; after?: string | null; cursor?: string | null; limit?: number; view?: "full" | "list" | null }
   ) => {
     const client = await dbPool.connect();
     try {
-      await client.query("BEGIN");
-      await ensureActor(actor, client);
-      const { channel } = await requireChannelAccess(channelIdOrSlug, actor, client);
+      assertActiveChatActor(actor);
+      const { channel } = await requireChannelAccess(channelIdOrSlug, actor, client, { enrichChannel: false, autoJoin: false });
       const cursor = decodeMessageCursor(filters.cursor);
       const limit = Math.min(Math.max(filters.limit ?? 50, 1), 100);
+      const listView = filters.view === "list";
+      if (listView && !filters.after) {
+        return latestListPayload(channel, actor, limit, client, {
+          before: filters.before,
+          cursorCreatedAt: cursor?.created_at,
+          cursorId: cursor?.id
+        });
+      }
       const messages = await communityMessagingQueries.listMessages(
         {
           channelId: channel.id,
@@ -835,23 +1599,22 @@ export const communityMessagingService = {
           cursorCreatedAt: cursor?.created_at,
           cursorId: cursor?.id,
           limit: limit + 1,
-          viewerUserId: actor.id
+          viewerUserId: actor.id,
+          lightweight: filters.view === "list"
         },
         client
       );
       const hasOlder = messages.length > limit;
       const visibleMessages = hasOlder ? messages.slice(1) : messages;
-      const pinnedMessages = await communityMessagingQueries.listPinnedMessages(channel.id, client);
-      const lastMessage = visibleMessages.at(-1);
-      if (lastMessage && !filters.cursor && !filters.before) {
-        await communityMessagingQueries.markRead({ channelId: channel.id, userId: actor.id, messageId: lastMessage.id }, client);
-      }
-      await communityMessagingQueries.upsertPresence({ channelId: channel.id, userId: actor.id, metadata: { source: "list_messages" } }, client);
-      const presence = await communityMessagingQueries.listPresence(channel.id, client);
-      await client.query("COMMIT");
+
+      const pinnedMessages = listView ? [] : await communityMessagingQueries.listPinnedMessages(channel.id, client);
+      const presence = listView ? [] : await communityMessagingQueries.listPresence(channel.id, client);
+      const responseMessages = listView
+        ? await messageListViews(visibleMessages, client, actor.id)
+        : await messageViews(visibleMessages, client, actor.id);
       return {
         channel,
-        messages: await messageViews(visibleMessages, client, actor.id),
+        messages: responseMessages,
         pinned_messages: pinnedMessages.map(pinnedMessageView),
         presence: presenceSummary(presence),
         page_info: {
@@ -861,7 +1624,6 @@ export const communityMessagingService = {
         read_boundary: channel.membership_last_read_at ?? null
       };
     } catch (error) {
-      await client.query("ROLLBACK");
       throw error;
     } finally {
       client.release();
@@ -885,41 +1647,30 @@ export const communityMessagingService = {
   ) => {
     const client = await dbPool.connect();
     try {
-      await ensureActor(actor, client);
-      const { channel } = await requireChannelAccess(channelIdOrSlug, actor, client);
+      assertActiveChatActor(actor);
+      const { channel } = await requireChannelAccess(channelIdOrSlug, actor, client, { enrichChannel: false, autoJoin: false });
       const cursor = decodeMessageCursor(filters.cursor);
       const limit = Math.min(Math.max(filters.limit ?? 25, 1), 50);
-      const messages = await communityMessagingQueries.searchMessages({
-        channelId: channel.id,
-        viewerUserId: actor.id,
-        query: filters.q,
-        sender: filters.user,
-        dateFrom: filters.dateFrom ? `${filters.dateFrom}T00:00:00.000Z` : null,
-        dateToExclusive: nextDay(filters.dateTo),
-        mentions: filters.mentions,
-        links: filters.links,
-        pinned: filters.pinned,
-        cursorCreatedAt: cursor?.created_at,
-        cursorId: cursor?.id,
-        limit: limit + 1
-      }, client);
-      const hasMore = messages.length > limit;
-      const visibleMessages = hasMore ? messages.slice(0, limit) : messages;
-      return {
-        channel,
-        messages: await messageViews(visibleMessages, client, actor.id),
-        page_info: {
-          has_more: hasMore,
-          next_cursor: hasMore && visibleMessages.length
-            ? encodeMessageCursor(visibleMessages[visibleMessages.length - 1]!)
-            : null
-        }
-      };
+      return searchListPayload(channel, actor, { ...filters, cursor, limit }, client);
     } finally {
       client.release();
     }
   },
 
+  messageDetail: async (actor: AuthenticatedUser, channelIdOrSlug: string, messageId: string, include: MessageHydrationInclude[] = ["all"]) => {
+    const client = await dbPool.connect();
+    try {
+      await ensureActor(actor, client);
+      const { channel } = await requireChannelAccess(channelIdOrSlug, actor, client);
+      const target = await communityMessagingQueries.findMessageById(messageId, client);
+      if (!target || target.channel_id !== channel.id || !["visible", "deleted"].includes(target.status)) {
+        throw new AppError("Message could not be found in this channel.", 404, "CHAT_MESSAGE_NOT_FOUND");
+      }
+      return { channel, message: await messageDetailView(target, client, actor.id, include) };
+    } finally {
+      client.release();
+    }
+  },
   messageContext: async (actor: AuthenticatedUser, channelIdOrSlug: string, messageId: string) => {
     const client = await dbPool.connect();
     try {
@@ -990,6 +1741,28 @@ export const communityMessagingService = {
     } finally { client.release(); }
   },
 
+  uploadAttachmentContent: async (actor: AuthenticatedUser, channelIdOrSlug: string, attachmentId: string, input: { bytes: Buffer; mimeType?: string | null; originalName?: string | null }) => {
+    const stored = await chatMediaStorageService.store({
+      attachmentId,
+      originalName: input.originalName,
+      mimeType: input.mimeType,
+      bytes: input.bytes
+    });
+
+    try {
+      return await communityMessagingService.completeAttachment(actor, channelIdOrSlug, attachmentId, {
+        attachmentType: stored.attachmentType,
+        storageKey: stored.storageKey,
+        mimeType: stored.mimeType,
+        byteSize: stored.byteSize,
+        sha256: stored.sha256
+      });
+    } catch (error) {
+      await chatMediaStorageService.delete(stored.storageKey);
+      throw error;
+    }
+  },
+
   cancelAttachment: async (actor: AuthenticatedUser, channelIdOrSlug: string, attachmentId: string) => {
     const client = await dbPool.connect();
     try {
@@ -1009,20 +1782,43 @@ export const communityMessagingService = {
       if (!attachment || attachment.channel_id !== channel.id || attachment.status !== "attached" || !attachment.storage_key) {
         throw new AppError("Attachment is unavailable.", 404, "CHAT_ATTACHMENT_NOT_FOUND");
       }
-      return { channel, attachment: attachmentView(attachment), storage_key: attachment.storage_key };
+      const token = chatMediaStorageService.sign({
+        attachmentId: attachment.id,
+        channel: channelIdOrSlug,
+        storageKey: attachment.storage_key,
+        mimeType: attachment.mime_type ?? "application/octet-stream"
+      });
+      return {
+        channel,
+        attachment: attachmentView(attachment),
+        storage_key: attachment.storage_key,
+        url: `/community/chat-media/content?token=${encodeURIComponent(token)}`,
+        expires_in: 300
+      };
     } finally { client.release(); }
   },
 
   listMedia: async (actor: AuthenticatedUser, channelIdOrSlug: string, input: { before?: string | null; limit?: number }) => {
     const client = await dbPool.connect();
     try {
-      await ensureActor(actor, client);
-      const { channel } = await requireChannelAccess(channelIdOrSlug, actor, client);
+      assertActiveChatActor(actor);
+      const { channel } = await requireChannelAccess(channelIdOrSlug, actor, client, { enrichChannel: false, autoJoin: false });
       const limit = Math.min(Math.max(input.limit ?? 30, 1), 60);
+      const cacheKey = `${channel.id}:${limit}:${input.before ?? "latest"}`;
+      const cached = mediaPageCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        return { channel, ...cached.value };
+      }
       const rows = await communityMessagingQueries.listChannelMedia(channel.id, input.before ?? null, limit + 1, client);
       const hasMore = rows.length > limit;
       const visible = hasMore ? rows.slice(0, limit) : rows;
-      return { channel, attachments: visible.map(attachmentView), page_info: { has_more: hasMore, next_before: hasMore ? visible.at(-1)?.created_at ?? null : null } };
+      const value = {
+        attachments: visible.map(attachmentView),
+        page_info: { has_more: hasMore, next_before: hasMore ? visible.at(-1)?.created_at ?? null : null }
+      };
+      mediaPageCache.set(cacheKey, { channelId: channel.id, expiresAt: Date.now() + CHAT_READ_CACHE_TTL_MS, value });
+      pruneLatestListCache();
+      return { channel, ...value };
     } finally { client.release(); }
   },
 
@@ -1063,32 +1859,16 @@ export const communityMessagingService = {
   heartbeat: async (actor: AuthenticatedUser, channelIdOrSlug: string) => {
     const client = await dbPool.connect();
     try {
-      await client.query("BEGIN");
-      await ensureActor(actor, client);
-      const { channel } = await requireChannelAccess(channelIdOrSlug, actor, client);
-      const before = await communityMessagingQueries.listPresence(channel.id, client);
-      const wasOnline = before.some((row) => row.user_id === actor.id && new Date(row.last_seen_at).getTime() >= Date.now() - 90_000);
-      await communityMessagingQueries.upsertPresence({ channelId: channel.id, userId: actor.id, metadata: { source: "heartbeat" } }, client);
-      const presence = await communityMessagingQueries.listPresence(channel.id, client);
-      const summary = presenceSummary(presence);
-      if (!wasOnline) {
-        const recipientIds = await communityMessagingQueries.listChannelMemberUserIds(channel.id, client);
-        await realtimeEventService.emitForUsers(
-          {
-            userIds: recipientIds,
-            actorUserId: actor.id,
-            eventType: "chat.presence.changed",
-            entityType: "chat_channel",
-            entityId: channel.id,
-            payload: { channel_id: channel.id, channel_slug: channel.slug, online_count: summary.online_count }
-          },
-          client
-        );
-      }
-      await client.query("COMMIT");
+      assertActiveChatActor(actor);
+      const { channel } = await requireChannelAccess(channelIdOrSlug, actor, client, { enrichChannel: false, autoJoin: false });
+      const summary = cachedPresenceSummary(channel);
+      enqueueChatSideEffect(async () => {
+        await communityMessagingQueries.upsertPresence({ channelId: channel.id, userId: actor.id, metadata: { source: "heartbeat" } });
+        const after = await communityMessagingQueries.presenceCounts(channel.id);
+        cachePresenceCount(channel.id, after.online_count);
+      });
       return { channel, presence: summary };
     } catch (error) {
-      await client.query("ROLLBACK");
       throw error;
     } finally {
       client.release();
@@ -1098,37 +1878,47 @@ export const communityMessagingService = {
   setTyping: async (actor: AuthenticatedUser, channelIdOrSlug: string, isTyping: boolean) => {
     const client = await dbPool.connect();
     try {
-      await client.query("BEGIN");
-      await ensureActor(actor, client);
-      const { channel } = await requireChannelAccess(channelIdOrSlug, actor, client);
+      assertActiveChatActor(actor);
+      const { channel } = await requireChannelAccess(channelIdOrSlug, actor, client, { enrichChannel: false, autoJoin: false });
       const typingUntil = isTyping ? new Date(Date.now() + 8000) : null;
-      await communityMessagingQueries.setTyping({ channelId: channel.id, userId: actor.id, typingUntil }, client);
-      const presence = await communityMessagingQueries.listPresence(channel.id, client);
-      const summary = presenceSummary(presence);
-      const recipientIds = await communityMessagingQueries.listChannelMemberUserIds(channel.id, client);
-      await realtimeEventService.emitForUsers(
-        {
-          userIds: recipientIds,
-          actorUserId: actor.id,
-          eventType: "chat.typing.changed",
-          entityType: "chat_channel",
-          entityId: channel.id,
-          payload: {
-            channel_id: channel.id,
-            channel_slug: channel.slug,
-            user_id: actor.id,
-            is_typing: isTyping,
-            typing_until: typingUntil?.toISOString() ?? null,
-            typing: summary.typing,
-            online_count: summary.online_count
-          }
-        },
-        client
-      );
-      await client.query("COMMIT");
+      const summary = cachedPresenceSummary(channel);
+      enqueueChatSideEffect(async () => {
+        try {
+          await communityMessagingQueries.setTyping({ channelId: channel.id, userId: actor.id, typingUntil });
+          const recipientIds = await cachedChannelMemberUserIds(channel.id);
+          const countSummary = await communityMessagingQueries.presenceCounts(channel.id);
+          cachePresenceCount(channel.id, countSummary.online_count);
+          const typing = isTyping
+            ? [{
+                user_id: actor.id,
+                label: actor.email ?? "Skillsroom player",
+                is_online: true,
+                is_typing: true,
+                typing_until: typingUntil?.toISOString() ?? null
+              }]
+            : [];
+          await realtimeEventService.emitForUsers({
+            userIds: recipientIds,
+            actorUserId: actor.id,
+            eventType: "chat.typing.changed",
+            entityType: "chat_channel",
+            entityId: channel.id,
+            payload: {
+              channel_id: channel.id,
+              channel_slug: channel.slug,
+              user_id: actor.id,
+              is_typing: isTyping,
+              typing_until: typingUntil?.toISOString() ?? null,
+              typing,
+              online_count: countSummary.online_count
+            }
+          });
+        } catch (error) {
+          logger.warn({ err: error, channelId: channel.id, userId: actor.id }, "Chat typing realtime fan-out failed");
+        }
+      });
       return { channel, presence: summary };
     } catch (error) {
-      await client.query("ROLLBACK");
       throw error;
     } finally {
       client.release();
@@ -1136,28 +1926,24 @@ export const communityMessagingService = {
   },
 
   markRead: async (actor: AuthenticatedUser, channelIdOrSlug: string, messageId?: string | null) => {
-    const client = await dbPool.connect();
+      const client = await dbPool.connect();
     try {
-      await client.query("BEGIN");
-      await ensureActor(actor, client);
-      const { channel } = await requireChannelAccess(channelIdOrSlug, actor, client);
+      assertActiveChatActor(actor);
+      const { channel } = await requireChannelAccess(channelIdOrSlug, actor, client, { enrichChannel: false, autoJoin: false });
       const membership = await communityMessagingQueries.markRead({ channelId: channel.id, userId: actor.id, messageId }, client);
-      await communityMessagingQueries.upsertPresence({ channelId: channel.id, userId: actor.id, metadata: { source: "mark_read" } }, client);
-      await realtimeEventService.emitForUsers(
-        {
+      enqueueChatSideEffect(async () => {
+        await communityMessagingQueries.upsertPresence({ channelId: channel.id, userId: actor.id, metadata: { source: "mark_read" } });
+        await realtimeEventService.emitForUsers({
           userIds: [actor.id],
           actorUserId: actor.id,
           eventType: "chat.channel.read",
           entityType: "chat_channel",
           entityId: channel.id,
           payload: { channel_id: channel.id, channel_slug: channel.slug, last_read_at: membership.last_read_at }
-        },
-        client
-      );
-      await client.query("COMMIT");
+        });
+      });
       return { channel, membership };
     } catch (error) {
-      await client.query("ROLLBACK");
       throw error;
     } finally {
       client.release();
@@ -1167,8 +1953,8 @@ export const communityMessagingService = {
   presence: async (actor: AuthenticatedUser, channelIdOrSlug: string) => {
     const client = await dbPool.connect();
     try {
-      await ensureActor(actor, client);
-      const { channel } = await requireChannelAccess(channelIdOrSlug, actor, client);
+      assertActiveChatActor(actor);
+      const { channel } = await requireChannelAccess(channelIdOrSlug, actor, client, { enrichChannel: false });
       const presence = await communityMessagingQueries.listPresence(channel.id, client);
       return { channel, presence: presenceSummary(presence) };
     } finally {
@@ -1188,29 +1974,18 @@ export const communityMessagingService = {
       throw new AppError(`Message must be ${MESSAGE_MAX_LENGTH} characters or fewer.`, 400, "CHAT_MESSAGE_TOO_LONG");
     }
 
+    assertActiveChatActor(actor);
+
     const bodyHash = hashBody(body);
     const client = await dbPool.connect();
     let resolvedChannel: ChatChannel | null = null;
+    let committed = false;
+    let transactionStarted = false;
     try {
-      await client.query("BEGIN");
-      const appUser = await ensureActor(actor, client);
-      const { channel, muted } = await requireChannelAccess(channelIdOrSlug, actor, client);
-      resolvedChannel = channel;
-      if (muted) throw new AppError("You are muted in this channel right now.", 403, "CHAT_MEMBER_MUTED");
-      await enforceChannelSendControls(channel, actor, client);
-      if (channel.channel_type === "dm" && !await communityMessagingQueries.findMembership(channel.id, actor.id, client)) {
-        throw new AppError("You do not have access to this DM.", 403, "CHAT_DM_FORBIDDEN");
-      }
-      if (channel.channel_type === "dm") {
-        const memberIds = await communityMessagingQueries.listChannelMemberUserIds(channel.id, client);
-        const otherUserId = memberIds.find((userId) => userId !== actor.id);
-        if (otherUserId && await communityMessagingQueries.isBlockedBetween(actor.id, otherUserId, client)) {
-          throw new AppError("DMs are blocked between these users.", 403, "CHAT_DM_BLOCKED");
-        }
-      }
-
       const blocked = body ? blockedPhrase(body) : null;
       if (blocked) {
+        await ensureActor(actor, client);
+        const { channel } = await requireChannelAccess(channelIdOrSlug, actor, client, { enrichChannel: false });
         await communityMessagingQueries.createModerationEvent(
           {
             channelId: channel.id,
@@ -1225,52 +2000,111 @@ export const communityMessagingService = {
         throw new AppError("That message cannot be posted. Please rewrite it without spam or unsafe promotion.", 400, "CHAT_MESSAGE_BLOCKED");
       }
 
-      const accountAgeMs = Date.now() - new Date(appUser.created_at).getTime();
-      if (!isOperator(actor) && accountAgeMs < NEW_ACCOUNT_COOLDOWN_MS && containsUrl(body)) {
-        throw new AppError("New accounts cannot post links in chat yet.", 429, "CHAT_NEW_ACCOUNT_LINK_COOLDOWN");
-      }
-
-      const duplicate = body ? await communityMessagingQueries.findRecentDuplicate(
+      const hasUrl = containsUrl(body);
+      const pressureInput = {
+        bodyHash: body ? bodyHash : null,
+        duplicateSince: new Date(Date.now() - DUPLICATE_WINDOW_MS),
+        burstSince: new Date(Date.now() - USER_BURST_WINDOW_MS),
+        hasUrl,
+        urlSince: new Date(Date.now() - URL_WINDOW_MS)
+      };
+      let channel: ChatChannel;
+      let pressure: { duplicate_exists: boolean; recent_count: number; recent_url_count: number };
+      let senderCreatedAt: string | null = null;
+      let senderDisplayName: string | null = null;
+      let senderUsername: string | null = null;
+      let senderEmail: string | null = actor.email ?? null;
+      const preflight = await communityMessagingQueries.messageSendPreflight(
         {
-          channelId: channel.id,
+          channelIdOrSlug,
           senderUserId: actor.id,
-          bodyHash,
-          since: new Date(Date.now() - DUPLICATE_WINDOW_MS)
-        },
-        client
-      ) : null;
-      if (duplicate) throw new AppError("That message was already sent recently.", 409, "CHAT_DUPLICATE_MESSAGE");
-
-      const recentCount = await communityMessagingQueries.countRecentMessagesForUser(
-        {
-          channelId: channel.id,
-          senderUserId: actor.id,
-          since: new Date(Date.now() - USER_BURST_WINDOW_MS)
+          ...pressureInput
         },
         client
       );
-      if (recentCount >= USER_BURST_LIMIT) {
-        throw new AppError("You are sending messages too quickly. Please slow down.", 429, "CHAT_RATE_LIMITED");
-      }
-
-      if (containsUrl(body)) {
-        const recentUrlCount = await communityMessagingQueries.countRecentUrlMessagesForUser(
+      if (preflight) {
+        channel = preflight;
+        resolvedChannel = channel;
+        if (!preflight.sender_account_status) {
+          const appUser = await ensureActor(actor, client);
+          senderCreatedAt = appUser.created_at;
+          senderDisplayName = appUser.display_name ?? appUser.email ?? null;
+          senderEmail = appUser.email;
+        } else {
+          if (preflight.sender_account_status !== "active") {
+            throw new AppError("Your account is not active for community messaging.", 403, "CHAT_ACCOUNT_NOT_ACTIVE");
+          }
+          senderCreatedAt = preflight.sender_account_created_at;
+          senderDisplayName = preflight.sender_profile_display_name ?? preflight.sender_display_name ?? preflight.sender_email;
+          senderUsername = preflight.sender_username;
+          senderEmail = preflight.sender_email ?? actor.email ?? null;
+        }
+        if (!canUseChannel(channel)) throw new AppError("This chat channel is not available.", 409, "CHAT_CHANNEL_UNAVAILABLE");
+        if (preflight.membership_status === "blocked" || preflight.membership_status === "removed") {
+          throw new AppError("You cannot access this chat channel.", 403, "CHAT_CHANNEL_FORBIDDEN");
+        }
+        if (channel.visibility !== "public" && !preflight.membership_id && !isOperator(actor)) {
+          throw new AppError("You do not have access to this chat channel.", 403, "CHAT_CHANNEL_FORBIDDEN");
+        }
+        const muted = Boolean(preflight.membership_status === "muted" && preflight.membership_muted_until && new Date(preflight.membership_muted_until).getTime() > Date.now());
+        if (muted) throw new AppError("You are muted in this channel right now.", 403, "CHAT_MEMBER_MUTED");
+        enforceChannelSendControlsFromLastMessage(channel, actor, preflight.last_user_message_created_at);
+        pressure = {
+          duplicate_exists: preflight.duplicate_exists,
+          recent_count: preflight.recent_count,
+          recent_url_count: preflight.recent_url_count
+        };
+      } else {
+        const appUser = await ensureActor(actor, client);
+        senderCreatedAt = appUser.created_at;
+        senderDisplayName = appUser.display_name ?? appUser.email ?? null;
+        senderEmail = appUser.email;
+        const access = await requireChannelAccess(channelIdOrSlug, actor, client, { enrichChannel: false });
+        channel = access.channel;
+        resolvedChannel = channel;
+        if (access.muted) throw new AppError("You are muted in this channel right now.", 403, "CHAT_MEMBER_MUTED");
+        await enforceChannelSendControls(channel, actor, client);
+        if (channel.channel_type === "dm" && !access.membership) {
+          throw new AppError("You do not have access to this DM.", 403, "CHAT_DM_FORBIDDEN");
+        }
+        if (channel.channel_type === "dm") {
+          const memberIds = await communityMessagingQueries.listChannelMemberUserIds(channel.id, client);
+          const otherUserId = memberIds.find((userId) => userId !== actor.id);
+          if (otherUserId && await communityMessagingQueries.isBlockedBetween(actor.id, otherUserId, client)) {
+            throw new AppError("DMs are blocked between these users.", 403, "CHAT_DM_BLOCKED");
+          }
+        }
+        pressure = await communityMessagingQueries.messageSendPressure(
           {
             channelId: channel.id,
             senderUserId: actor.id,
-            since: new Date(Date.now() - URL_WINDOW_MS)
+            ...pressureInput
           },
           client
         );
-        if (recentUrlCount >= URL_LIMIT) {
+      }
+      if (senderCreatedAt) {
+        const accountAgeMs = Date.now() - new Date(senderCreatedAt).getTime();
+        if (!isOperator(actor) && accountAgeMs < NEW_ACCOUNT_COOLDOWN_MS && hasUrl) {
+          throw new AppError("New accounts cannot post links in chat yet.", 429, "CHAT_NEW_ACCOUNT_LINK_COOLDOWN");
+        }
+      }
+      if (pressure.duplicate_exists) throw new AppError("That message was already sent recently.", 409, "CHAT_DUPLICATE_MESSAGE");
+      if (pressure.recent_count >= USER_BURST_LIMIT) {
+        throw new AppError("You are sending messages too quickly. Please slow down.", 429, "CHAT_RATE_LIMITED");
+      }
+      if (hasUrl) {
+        if (pressure.recent_url_count >= URL_LIMIT) {
           throw new AppError("You have shared enough links for now. Please wait before posting another URL.", 429, "CHAT_URL_RATE_LIMITED");
         }
       }
 
       const replyToMessageId: string | null = input.replyToMessageId ?? null;
       let threadRootMessageId: string | null = null;
+      let claimedAttachments: ChatAttachment[] = [];
+      let replyTo: ChatMessage | null = null;
       if (replyToMessageId) {
-        const replyTo = await communityMessagingQueries.findMessageById(replyToMessageId, client);
+        replyTo = await communityMessagingQueries.findMessageById(replyToMessageId, client);
         if (!replyTo || replyTo.channel_id !== channel.id || replyTo.status !== "visible") {
           throw new AppError("Reply target was not found in this channel.", 404, "CHAT_REPLY_TARGET_NOT_FOUND");
         }
@@ -1278,7 +2112,12 @@ export const communityMessagingService = {
       }
       const mentions = await resolveMentions(body, client);
       const linkPreview = firstSafeLinkPreview(body);
+      const needsTransaction = attachmentIds.length > 0 || mentions.length > 0;
 
+      if (needsTransaction) {
+        await client.query("BEGIN");
+        transactionStarted = true;
+      }
       const message = await communityMessagingQueries.createMessage(
         {
           channelId: channel.id,
@@ -1295,24 +2134,37 @@ export const communityMessagingService = {
         client
       );
       if (attachmentIds.length) {
-        const claimed = await communityMessagingQueries.claimAttachments({ ids: attachmentIds, channelId: channel.id, uploaderUserId: actor.id, messageId: message.id }, client);
-        if (claimed.length !== attachmentIds.length) throw new AppError("One or more images expired or are unavailable.", 409, "CHAT_ATTACHMENT_CLAIM_FAILED");
+        claimedAttachments = await communityMessagingQueries.claimAttachments({ ids: attachmentIds, channelId: channel.id, uploaderUserId: actor.id, messageId: message.id }, client);
+        if (claimedAttachments.length !== attachmentIds.length) throw new AppError("One or more images expired or are unavailable.", 409, "CHAT_ATTACHMENT_CLAIM_FAILED");
       }
       await communityMessagingQueries.insertMentions(
         { messageId: message.id, mentions: mentions.map((mention) => ({ userId: mention.userId, text: mention.text })) },
         client
       );
-      await communityMessagingQueries.updateChannelLastMessage(
-        { channelId: channel.id, messageId: message.id, messageCreatedAt: message.created_at },
-        client
-      );
-      await communityMessagingQueries.markRead({ channelId: channel.id, userId: actor.id, messageId: message.id }, client);
 
-      const hydrated = await communityMessagingQueries.findMessageById(message.id, client);
-      const publicMessage = (await messageViews([hydrated ?? message], client, actor.id))[0]!;
-      const recipientIds = await communityMessagingQueries.listChannelMemberUserIds(channel.id, client);
-      await realtimeEventService.emitForUsers(
-        {
+      const publicMessage = messageView({
+        ...message,
+        sender_username: senderUsername,
+        sender_display_name: senderDisplayName ?? senderEmail,
+        reply_to_body: replyTo?.status === "deleted" ? "This message was deleted." : replyTo?.body ?? null,
+        reply_to_status: replyTo?.status ?? null,
+        reply_to_sender_user_id: replyTo?.sender_user_id ?? null,
+        reply_to_sender_label: replyTo ? safeSenderLabel(replyTo) : null,
+        reactions: []
+      }, claimedAttachments, {
+        bookmarked: false,
+        threadReplyCount: 0,
+        poll: null
+      });
+      const mentionedUserIds = mentions.map((mention) => mention.userId).filter((userId) => userId !== actor.id);
+
+      if (needsTransaction) await client.query("COMMIT");
+      committed = true;
+      recordChannelLastMessageSideEffect({ channelId: channel.id, messageId: message.id, messageCreatedAt: message.created_at });
+      recordMessageListSideEffects({ channelId: channel.id, userId: actor.id, lastMessageId: message.id });
+      enqueueChatSideEffect(async () => {
+        const recipientIds = await cachedChannelMemberUserIds(channel.id);
+        await realtimeEventService.emitForUsers({
           userIds: recipientIds,
           actorUserId: actor.id,
           eventType: "chat.message.created",
@@ -1323,14 +2175,9 @@ export const communityMessagingService = {
             channel_slug: channel.slug,
             message: publicMessage
           }
-        },
-        client
-      );
-
-      const mentionedUserIds = mentions.map((mention) => mention.userId).filter((userId) => userId !== actor.id);
-      if (mentionedUserIds.length) {
-        await realtimeEventService.emitForUsers(
-          {
+        });
+        if (mentionedUserIds.length) {
+          await realtimeEventService.emitForUsers({
             userIds: mentionedUserIds,
             actorUserId: actor.id,
             eventType: "chat.message.mentioned",
@@ -1342,12 +2189,9 @@ export const communityMessagingService = {
               message_id: message.id,
               sender_label: publicMessage.sender_label
             }
-          },
-          client
-        );
-      }
-
-      await client.query("COMMIT");
+          });
+        }
+      });
       void chatPushNotificationService.deliverMessage({
         channel,
         messageId: message.id,
@@ -1361,7 +2205,7 @@ export const communityMessagingService = {
       });
       return { channel, message: publicMessage };
     } catch (error) {
-      await client.query("ROLLBACK");
+      if (transactionStarted && !committed) await client.query("ROLLBACK");
       if (error instanceof AppError) throw error;
       if (
         typeof error === "object" &&
@@ -1473,6 +2317,7 @@ export const communityMessagingService = {
         client
       );
       await client.query("COMMIT");
+      invalidateLatestListCache(channel.id);
       await securityEventService.record({
         event: "chat.message.edited",
         actor,
@@ -1501,35 +2346,66 @@ export const communityMessagingService = {
     }
     const client = await dbPool.connect();
     try {
-      await client.query("BEGIN");
-      await ensureActor(actor, client);
-      const { channel } = await requireChannelAccess(channelIdOrSlug, actor, client);
-      const message = await communityMessagingQueries.findMessageById(messageId, client);
-      if (!message || message.channel_id !== channel.id || message.status !== "visible") {
-        throw new AppError("Chat message was not found.", 404, "CHAT_MESSAGE_NOT_FOUND");
-      }
-      const result = await communityMessagingQueries.toggleReaction(
-        { messageId: message.id, userId: actor.id, reaction, metadata: { source: "web" } },
-        client
-      );
-      const hydrated = await communityMessagingQueries.findMessageById(message.id, client);
-      const publicMessage = (await messageViews([hydrated ?? message], client, actor.id))[0]!;
-      const recipientIds = await communityMessagingQueries.listChannelMemberUserIds(channel.id, client);
-      await realtimeEventService.emitForUsers(
+      assertActiveChatActor(actor);
+      const fastResult = await communityMessagingQueries.reactToMessageFast(
         {
-          userIds: recipientIds,
-          actorUserId: actor.id,
-          eventType: "chat.message.reaction.changed",
-          entityType: "chat_message",
-          entityId: message.id,
-          payload: { channel_id: channel.id, channel_slug: channel.slug, message: publicMessage, reaction, action: result.action }
+          channelId: isUuid(channelIdOrSlug) ? channelIdOrSlug : null,
+          slug: isUuid(channelIdOrSlug) ? null : channelIdOrSlug,
+          messageId,
+          userId: actor.id,
+          reaction,
+          metadata: { source: "web" },
+          operator: isOperator(actor)
         },
         client
       );
-      await client.query("COMMIT");
+      if (fastResult) {
+        const publicMessage = messageView({ ...fastResult.message, reactions: fastResult.reactions }, [], { bookmarked: false, threadReplyCount: 0, poll: null });
+        enqueueChatSideEffect(async () => {
+          try {
+            const recipientIds = await cachedChannelMemberUserIds(fastResult.channel.id);
+            await realtimeEventService.emitForUsers({
+              userIds: recipientIds,
+              actorUserId: actor.id,
+              eventType: "chat.message.reaction.changed",
+              entityType: "chat_message",
+              entityId: fastResult.message.id,
+              payload: { channel_id: fastResult.channel.id, channel_slug: fastResult.channel.slug, message: publicMessage, reaction, action: fastResult.action }
+            });
+          } catch (error) {
+            logger.warn({ err: error, channelId: fastResult.channel.id, messageId: fastResult.message.id }, "Chat reaction realtime fan-out failed");
+          }
+        });
+        return { message: publicMessage, action: fastResult.action };
+      }
+
+      const { channel } = await requireChannelAccess(channelIdOrSlug, actor, client, { enrichChannel: false, autoJoin: false });
+      const message = await communityMessagingQueries.findMessageForReaction({ channelId: channel.id, messageId }, client);
+      if (!message || message.status !== "visible") {
+        throw new AppError("Chat message was not found.", 404, "CHAT_MESSAGE_NOT_FOUND");
+      }
+      const result = await communityMessagingQueries.toggleReactionWithSummary(
+        { messageId: message.id, userId: actor.id, reaction, metadata: { source: "web" } },
+        client
+      );
+      const publicMessage = messageView({ ...message, reactions: result.reactions }, [], { bookmarked: false, threadReplyCount: 0, poll: null });
+      enqueueChatSideEffect(async () => {
+        try {
+          const recipientIds = await cachedChannelMemberUserIds(channel.id);
+          await realtimeEventService.emitForUsers({
+            userIds: recipientIds,
+            actorUserId: actor.id,
+            eventType: "chat.message.reaction.changed",
+            entityType: "chat_message",
+            entityId: message.id,
+            payload: { channel_id: channel.id, channel_slug: channel.slug, message: publicMessage, reaction, action: result.action }
+          });
+        } catch (error) {
+          logger.warn({ err: error, channelId: channel.id, messageId: message.id }, "Chat reaction realtime fan-out failed");
+        }
+      });
       return { message: publicMessage, action: result.action };
     } catch (error) {
-      await client.query("ROLLBACK");
       throw error;
     } finally {
       client.release();
@@ -1573,6 +2449,7 @@ export const communityMessagingService = {
         client
       );
       await client.query("COMMIT");
+      invalidateLatestListCache(channel.id);
       return { pin: pinnedMessageView(pin), pinned_messages: pinnedMessages.map(pinnedMessageView) };
     } catch (error) {
       await client.query("ROLLBACK");
@@ -1609,6 +2486,7 @@ export const communityMessagingService = {
         client
       );
       await client.query("COMMIT");
+      invalidateLatestListCache(channel.id);
       return { pin: pin ? pinnedMessageView(pin) : null, pinned_messages: pinnedMessages.map(pinnedMessageView) };
     } catch (error) {
       await client.query("ROLLBACK");
@@ -1698,6 +2576,8 @@ export const communityMessagingService = {
         client
       );
       await client.query("COMMIT");
+      invalidateUserChatBootstrapCache(actor.id);
+      invalidateUserChatBootstrapCache(recipientUserId);
       void (async () => {
         const requesterProfile = await profileQueries.findProfileByUserId(actor.id);
         const requesterName = requesterProfile?.display_name || requesterProfile?.username || "A Skillsroom player";
@@ -1752,7 +2632,7 @@ export const communityMessagingService = {
 
   listDmRequests: async (actor: AuthenticatedUser) => {
     await ensureActor(actor, dbPool);
-    const requests = await communityMessagingQueries.listDmRequestsForUser(actor.id);
+    const requests = await cachedDmRequestsForUser(actor.id);
     return { requests: requests.map(dmRequestView) };
   },
 
@@ -1795,6 +2675,8 @@ export const communityMessagingService = {
             );
           }
           await client.query("COMMIT");
+          invalidateUserChatBootstrapCache(existing.requester_user_id);
+          invalidateUserChatBootstrapCache(existing.recipient_user_id);
           return { request: dmRequestView(request), channel };
         }
         throw new AppError("This DM request has already been handled.", 409, "CHAT_DM_REQUEST_NOT_PENDING");
@@ -1830,6 +2712,8 @@ export const communityMessagingService = {
       );
       const responseChannel = channel;
       await client.query("COMMIT");
+      invalidateUserChatBootstrapCache(existing.requester_user_id);
+      invalidateUserChatBootstrapCache(existing.recipient_user_id);
       void (async () => {
         const responderName = dmParticipantLabel(existing, actor.id);
         const notification = await communityQueries.createNotification(
@@ -1903,6 +2787,8 @@ export const communityMessagingService = {
         client
       );
       await client.query("COMMIT");
+      invalidateUserChatBootstrapCache(actor.id);
+      invalidateUserChatBootstrapCache(blockedUserId);
       await securityEventService.record({
         event: "chat.user.blocked",
         actor,
@@ -1952,6 +2838,8 @@ export const communityMessagingService = {
         client
       );
       await client.query("COMMIT");
+      invalidateUserChatBootstrapCache(actor.id);
+      invalidateUserChatBootstrapCache(blockedUserId);
       return { blocked_user_id: blockedUserId };
     } catch (error) {
       await client.query("ROLLBACK");
@@ -2315,16 +3203,45 @@ export const communityMessagingService = {
     }
   },
 
-  thread: async (actor: AuthenticatedUser, channelIdOrSlug: string, messageId: string) => {
+  thread: async (actor: AuthenticatedUser, channelIdOrSlug: string, messageId: string, input: { cursor?: string; limit?: number; view?: "full" | "list" | null } = {}) => {
     const client = await dbPool.connect();
     try {
-      await ensureActor(actor, client);
-      const { channel } = await requireChannelAccess(channelIdOrSlug, actor, client);
-      const target = await communityMessagingQueries.findMessageById(messageId, client);
-      if (!target || target.channel_id !== channel.id) throw new AppError("Thread was not found.", 404, "CHAT_THREAD_NOT_FOUND");
-      const rootId = target.thread_root_message_id ?? target.id;
-      const messages = await communityMessagingQueries.listThreadMessages(channel.id, rootId, actor.id, client);
-      return { channel, root_message_id: rootId, messages: await messageViews(messages, client, actor.id) };
+      assertActiveChatActor(actor);
+      const { channel } = await requireChannelAccess(channelIdOrSlug, actor, client, { enrichChannel: false });
+      const cursor = decodeMessageCursor(input.cursor);
+      const limit = input.limit ? Math.min(Math.max(input.limit, 1), 80) : undefined;
+      const listView = input.view === "list";
+      const cacheKey = `${channel.id}:${messageId}:${limit ?? "all"}:${cursor?.created_at ?? ""}:${cursor?.id ?? ""}:${actor.id}:${listView ? "list" : "full"}`;
+      const cached = threadPageCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        return { channel, ...cached.value };
+      }
+      const { rootId, messages, hasOlder } = await communityMessagingQueries.listThreadMessagesForMessage(
+        channel.id,
+        messageId,
+        actor.id,
+        client,
+        {
+          cursorCreatedAt: cursor?.created_at ?? null,
+          cursorId: cursor?.id ?? null,
+          limit
+        }
+      );
+      if (!rootId) throw new AppError("Thread was not found.", 404, "CHAT_THREAD_NOT_FOUND");
+      const firstReply = messages.find((message) => message.thread_root_message_id === rootId);
+      const value = {
+        root_message_id: rootId,
+        messages: listView ? await messageListViews(messages, client, actor.id) : await messageViews(messages, client, actor.id),
+        ...(limit ? {
+          page_info: {
+            has_older: Boolean(hasOlder),
+            older_cursor: hasOlder && firstReply ? encodeMessageCursor(firstReply) : null
+          }
+        } : {})
+      };
+      threadPageCache.set(cacheKey, { channelId: channel.id, expiresAt: Date.now() + CHAT_READ_CACHE_TTL_MS, value });
+      pruneLatestListCache();
+      return { channel, ...value };
     } finally {
       client.release();
     }

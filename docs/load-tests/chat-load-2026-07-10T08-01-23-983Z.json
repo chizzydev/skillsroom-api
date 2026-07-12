@@ -1,0 +1,109 @@
+{
+  "apiBaseUrl": "http://127.0.0.1:4100",
+  "channelSlug": "chat_load_lab",
+  "userCount": 12,
+  "concurrency": 6,
+  "sseClients": 3,
+  "durationMs": 15000,
+  "summaries": [
+    {
+      "label": "channels",
+      "count": 1,
+      "ok": 0,
+      "failed": 1,
+      "p50_ms": null,
+      "p95_ms": null,
+      "p99_ms": null,
+      "max_ms": null
+    },
+    {
+      "label": "health",
+      "count": 1,
+      "ok": 1,
+      "failed": 0,
+      "p50_ms": 74.96,
+      "p95_ms": 74.96,
+      "p99_ms": 74.96,
+      "max_ms": 74.96
+    },
+    {
+      "label": "messages_list",
+      "count": 7,
+      "ok": 7,
+      "failed": 0,
+      "p50_ms": 4618.84,
+      "p95_ms": 4874.98,
+      "p99_ms": 4874.98,
+      "max_ms": 4874.98
+    },
+    {
+      "label": "reaction",
+      "count": 6,
+      "ok": 5,
+      "failed": 1,
+      "p50_ms": 3987.35,
+      "p95_ms": 8736.4,
+      "p99_ms": 8736.4,
+      "max_ms": 8736.4
+    },
+    {
+      "label": "send_message",
+      "count": 6,
+      "ok": 2,
+      "failed": 4,
+      "p50_ms": 4688.25,
+      "p95_ms": 7447.39,
+      "p99_ms": 7447.39,
+      "max_ms": 7447.39
+    },
+    {
+      "label": "typing",
+      "count": 6,
+      "ok": 6,
+      "failed": 0,
+      "p50_ms": 2423.59,
+      "p95_ms": 3460.27,
+      "p99_ms": 3460.27,
+      "max_ms": 3460.27
+    }
+  ],
+  "errors": [
+    {
+      "label": "channels",
+      "ok": false,
+      "ms": 10015.0279,
+      "error": "This operation was aborted"
+    },
+    {
+      "label": "send_message",
+      "ok": false,
+      "ms": 10013.018199999999,
+      "error": "This operation was aborted"
+    },
+    {
+      "label": "send_message",
+      "ok": false,
+      "ms": 10000.381400000002,
+      "error": "This operation was aborted"
+    },
+    {
+      "label": "send_message",
+      "ok": false,
+      "ms": 10000.416100000002,
+      "error": "This operation was aborted"
+    },
+    {
+      "label": "send_message",
+      "ok": false,
+      "ms": 10017.463499999998,
+      "error": "This operation was aborted"
+    },
+    {
+      "label": "reaction",
+      "ok": false,
+      "ms": 10003.464500000002,
+      "error": "This operation was aborted"
+    }
+  ],
+  "total_requests": 27
+}

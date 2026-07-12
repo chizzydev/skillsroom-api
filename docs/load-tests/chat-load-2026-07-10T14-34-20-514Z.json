@@ -1,0 +1,79 @@
+{
+  "apiBaseUrl": "http://127.0.0.1:4100",
+  "channelSlug": "chat_load_lab",
+  "userCount": 12,
+  "concurrency": 6,
+  "sseClients": 3,
+  "durationMs": 15000,
+  "summaries": [
+    {
+      "label": "channels",
+      "count": 1,
+      "ok": 1,
+      "failed": 0,
+      "p50_ms": 490.87,
+      "p95_ms": 490.87,
+      "p99_ms": 490.87,
+      "max_ms": 490.87
+    },
+    {
+      "label": "health",
+      "count": 1,
+      "ok": 1,
+      "failed": 0,
+      "p50_ms": 43.48,
+      "p95_ms": 43.48,
+      "p99_ms": 43.48,
+      "max_ms": 43.48
+    },
+    {
+      "label": "messages_list",
+      "count": 11,
+      "ok": 10,
+      "failed": 1,
+      "p50_ms": 3177.98,
+      "p95_ms": 8284.3,
+      "p99_ms": 8284.3,
+      "max_ms": 8284.3
+    },
+    {
+      "label": "reaction",
+      "count": 6,
+      "ok": 6,
+      "failed": 0,
+      "p50_ms": 2406.16,
+      "p95_ms": 3541.72,
+      "p99_ms": 3541.72,
+      "max_ms": 3541.72
+    },
+    {
+      "label": "send_message",
+      "count": 6,
+      "ok": 6,
+      "failed": 0,
+      "p50_ms": 2304.49,
+      "p95_ms": 5981.34,
+      "p99_ms": 5981.34,
+      "max_ms": 5981.34
+    },
+    {
+      "label": "typing",
+      "count": 6,
+      "ok": 6,
+      "failed": 0,
+      "p50_ms": 2322.9,
+      "p95_ms": 2920.07,
+      "p99_ms": 2920.07,
+      "max_ms": 2920.07
+    }
+  ],
+  "errors": [
+    {
+      "label": "messages_list",
+      "ok": false,
+      "ms": 10017.0093,
+      "error": "This operation was aborted"
+    }
+  ],
+  "total_requests": 31
+}

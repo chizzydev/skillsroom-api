@@ -110,6 +110,9 @@ export type ModerationActionStatus = "active" | "expired" | "reversed";
 export type RoomHoldStatus = "active" | "released" | "expired";
 export type NotificationChannel = "in_app" | "email" | "sms";
 export type NotificationStatus = "unread" | "read" | "archived";
+export type MobilePushProvider = "expo";
+export type MobilePushPlatform = "android" | "ios";
+export type MobilePushOutboxStatus = "queued" | "sending" | "delivered" | "failed" | "cancelled";
 export type RoomInviteStatus = "pending" | "accepted" | "declined" | "expired" | "cancelled";
 export type ActivityFeedVisibility = "public" | "participants" | "admins";
 export type CommunityClanVisibility = "public" | "invite_only" | "hidden";
@@ -737,6 +740,44 @@ export type NotificationPreference = {
   quiet_hours_start: string | null;
   quiet_hours_end: string | null;
   updated_at: string;
+};
+
+export type MobilePushDevice = {
+  id: string;
+  user_id: string;
+  provider: MobilePushProvider;
+  push_token: string;
+  platform: MobilePushPlatform;
+  device_id: string | null;
+  installation_id: string | null;
+  app_version: string | null;
+  enabled: boolean;
+  last_registered_at: string;
+  disabled_at: string | null;
+  metadata: JsonRecord;
+  created_at: string;
+  updated_at: string;
+};
+
+export type MobilePushOutboxItem = {
+  id: string;
+  notification_id: string;
+  user_id: string;
+  status: MobilePushOutboxStatus;
+  attempt_count: number;
+  next_attempt_at: string;
+  last_attempt_at: string | null;
+  delivered_at: string | null;
+  last_error: string | null;
+  metadata: JsonRecord;
+  created_at: string;
+  updated_at: string;
+  title?: string;
+  body?: string;
+  action_url?: string | null;
+  notification_type?: string;
+  match_room_id?: string | null;
+  notification_metadata?: JsonRecord;
 };
 
 export type RoomInvite = {

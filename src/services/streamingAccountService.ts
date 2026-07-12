@@ -28,7 +28,8 @@ function publicOrigin() {
   ).replace(/\/+$/, "");
 }
 
-function callbackUrl(provider: StreamingProvider) {
+function callbackUrl(provider: StreamingProvider, override?: string | null) {
+  if (override) return override;
   if (provider === "youtube" && process.env.YOUTUBE_STREAM_REDIRECT_URI) return process.env.YOUTUBE_STREAM_REDIRECT_URI;
   if (provider === "twitch" && process.env.TWITCH_REDIRECT_URI) return process.env.TWITCH_REDIRECT_URI;
   return `${publicOrigin()}/api/streaming/oauth/callback`;
@@ -97,6 +98,23 @@ function normalizeRedirectPath(value?: string | null) {
   return value.slice(0, 240);
 }
 
+function normalizeOauthRedirectUri(value?: string | null) {
+  if (!value) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new AppError("Streaming OAuth redirect URI is invalid.", 400, "STREAMING_OAUTH_REDIRECT_INVALID");
+  }
+
+  if (parsed.protocol === "https:") return parsed.toString();
+  if (parsed.protocol === "skillsroom:" && parsed.hostname === "oauth" && parsed.pathname === "/streaming") {
+    return parsed.toString();
+  }
+
+  throw new AppError("Streaming OAuth redirect URI is not allowed for this app.", 400, "STREAMING_OAUTH_REDIRECT_NOT_ALLOWED");
+}
+
 function assertHttpsUrl(value: string) {
   const parsed = new URL(value);
   if (parsed.protocol !== "https:") {
@@ -161,7 +179,7 @@ async function getJson<T>(url: string, headers: Record<string, string>): Promise
   return response.json() as Promise<T>;
 }
 
-async function exchangeYoutubeCode(code: string) {
+async function exchangeYoutubeCode(code: string, redirectUri?: string | null) {
   const token = await postForm<{
     access_token: string;
     refresh_token?: string;
@@ -174,7 +192,7 @@ async function exchangeYoutubeCode(code: string) {
       client_secret: process.env.YOUTUBE_STREAM_CLIENT_SECRET ?? "",
       code,
       grant_type: "authorization_code",
-      redirect_uri: callbackUrl("youtube")
+      redirect_uri: callbackUrl("youtube", redirectUri)
     })
   );
 
@@ -208,7 +226,7 @@ async function exchangeYoutubeCode(code: string) {
   };
 }
 
-async function exchangeTwitchCode(code: string) {
+async function exchangeTwitchCode(code: string, redirectUri?: string | null) {
   const clientId = twitchClientId();
   const token = await postForm<{
     access_token: string;
@@ -222,7 +240,7 @@ async function exchangeTwitchCode(code: string) {
       client_secret: twitchClientSecret(),
       code,
       grant_type: "authorization_code",
-      redirect_uri: callbackUrl("twitch")
+      redirect_uri: callbackUrl("twitch", redirectUri)
     })
   );
 
@@ -270,17 +288,19 @@ export const streamingAccountService = {
     accounts: (await streamingAccountQueries.listForUser(actor.id)).map(safeAccount)
   }),
 
-  startOauth: async (actor: AuthenticatedUser, provider: StreamingProvider, redirectPath?: string | null) => {
+  startOauth: async (actor: AuthenticatedUser, provider: StreamingProvider, redirectPath?: string | null, redirectUri?: string | null) => {
     if (!providerConfigured(provider)) {
       throw new AppError("This streaming connection is not configured yet.", 503, "STREAMING_PROVIDER_NOT_CONFIGURED");
     }
     encryptionKey();
+    const normalizedRedirectUri = normalizeOauthRedirectUri(redirectUri) ?? callbackUrl(provider);
     const state = crypto.randomBytes(32).toString("base64url");
     await streamingAccountQueries.createOauthState({
       state,
       userId: actor.id,
       provider,
       redirectPath: normalizeRedirectPath(redirectPath),
+      redirectUri: normalizedRedirectUri,
       expiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString()
     });
 
@@ -289,7 +309,7 @@ export const streamingAccountService = {
         ? new URL("https://accounts.google.com/o/oauth2/v2/auth")
         : new URL("https://id.twitch.tv/oauth2/authorize");
     url.searchParams.set("client_id", provider === "youtube" ? process.env.YOUTUBE_STREAM_CLIENT_ID ?? "" : twitchClientId());
-    url.searchParams.set("redirect_uri", callbackUrl(provider));
+    url.searchParams.set("redirect_uri", normalizedRedirectUri);
     url.searchParams.set("response_type", "code");
     url.searchParams.set("scope", provider === "youtube" ? YOUTUBE_SCOPE : TWITCH_SCOPE);
     url.searchParams.set("state", state);
@@ -304,7 +324,7 @@ export const streamingAccountService = {
       message: "Streaming OAuth connection started.",
       metadata: { provider }
     });
-    return { authorization_url: url.toString() };
+    return { authorization_url: url.toString(), redirect_uri: normalizedRedirectUri, state };
   },
 
   completeOauth: async (state: string, code: string) => {
@@ -313,7 +333,8 @@ export const streamingAccountService = {
       await client.query("BEGIN");
       const oauthState = await streamingAccountQueries.consumeOauthState(state, client);
       if (!oauthState) throw new AppError("This streaming connection link has expired. Try again.", 400, "STREAMING_OAUTH_STATE_INVALID");
-      const profile = oauthState.provider === "youtube" ? await exchangeYoutubeCode(code) : await exchangeTwitchCode(code);
+      const redirectUri = typeof oauthState.metadata?.redirect_uri === "string" ? oauthState.metadata.redirect_uri : null;
+      const profile = oauthState.provider === "youtube" ? await exchangeYoutubeCode(code, redirectUri) : await exchangeTwitchCode(code, redirectUri);
       const existing = await streamingAccountQueries.findByProviderAccount(oauthState.provider, profile.providerAccountId, client);
       if (existing && existing.user_id !== oauthState.user_id) {
         throw new AppError("That streaming account is already connected to another Skillsroom user.", 409, "STREAMING_ACCOUNT_ALREADY_LINKED");
