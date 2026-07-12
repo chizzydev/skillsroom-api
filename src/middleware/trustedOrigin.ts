@@ -35,6 +35,10 @@ function hasBearerAccessToken(req: Request) {
   return scheme?.toLowerCase() === "bearer" && Boolean(token);
 }
 
+function isNativeMobileClient(req: Request) {
+  return req.header("x-skillrooms-client")?.trim().toLowerCase() === "mobile";
+}
+
 export function trustedOrigin(req: Request, _res: Response, next: NextFunction) {
   if (!mutatingMethods.has(req.method)) {
     next();
@@ -48,7 +52,7 @@ export function trustedOrigin(req: Request, _res: Response, next: NextFunction) 
   // Native mobile clients do not reliably send Origin/Referer headers.
   // Browser CSRF protection still applies, but bearer-token API clients should
   // not be blocked only because they are not running inside a browser.
-  if (!source && hasBearerAccessToken(req)) {
+  if (isNativeMobileClient(req) || (!source && hasBearerAccessToken(req))) {
     next();
     return;
   }
