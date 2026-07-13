@@ -3,6 +3,7 @@ import { tournamentService } from "../services/tournamentService.js";
 import type { TournamentFormat, TournamentStatus } from "../types/domain.js";
 import { AppError } from "../utils/AppError.js";
 import { ok } from "../utils/apiResponse.js";
+import { sendCachedOk, setCache } from "../utils/httpCache.js";
 
 function requiredParam(value: unknown, name: string) {
   if (typeof value !== "string") {
@@ -26,13 +27,20 @@ function optionalDate(value: unknown) {
 
 export const tournamentController = {
   list: async (req: Request, res: Response) => {
-    const tournaments = await tournamentService.list({
+    const filters = {
       status: req.query.status as TournamentStatus | undefined,
       format: req.query.format as TournamentFormat | undefined,
       gameId: req.query.game_id as string | undefined,
+      cursor: req.query.cursor as string | undefined,
       limit: req.query.limit ? Number(req.query.limit) : undefined
-    });
+    };
+    if (req.query.view === "list") {
+      sendCachedOk(req, res, await tournamentService.listSummaryPage(filters), "private-summary");
+      return;
+    }
 
+    setCache(res, "sensitive");
+    const tournaments = await tournamentService.list(filters);
     res.json(ok({ tournaments }));
   },
 
@@ -70,8 +78,39 @@ export const tournamentController = {
   },
 
   detail: async (req: Request, res: Response) => {
-    const detail = await tournamentService.detail(requiredParam(req.params.id, "id"));
+    const detail = req.query.view === "summary"
+      ? await tournamentService.summary(requiredParam(req.params.id, "id"), requireUser(req).id)
+      : await tournamentService.detail(requiredParam(req.params.id, "id"));
+    if (req.query.view === "summary") {
+      sendCachedOk(req, res, detail, "private-summary");
+      return;
+    }
+    setCache(res, "sensitive");
     res.json(ok(detail));
+  },
+
+  entrants: async (req: Request, res: Response) => {
+    res.json(ok(await tournamentService.entrants(
+      requiredParam(req.params.id, "id"),
+      req.query.view === "full" ? "full" : "summary",
+      requireUser(req).id
+    )));
+  },
+
+  bracket: async (req: Request, res: Response) => {
+    res.json(ok(await tournamentService.bracket(requiredParam(req.params.id, "id"), req.query.view === "full" ? "full" : "summary")));
+  },
+
+  funding: async (req: Request, res: Response) => {
+    res.json(ok(await tournamentService.funding(requiredParam(req.params.id, "id"), req.query.view === "full" ? "full" : "summary")));
+  },
+
+  resultReviews: async (req: Request, res: Response) => {
+    res.json(ok(await tournamentService.resultReviews(requiredParam(req.params.id, "id"))));
+  },
+
+  activity: async (req: Request, res: Response) => {
+    res.json(ok(await tournamentService.activity(requiredParam(req.params.id, "id"))));
   },
 
   listHosts: async (req: Request, res: Response) => {

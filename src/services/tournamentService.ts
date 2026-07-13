@@ -4687,6 +4687,10 @@ async function applyGenericTournamentMatchDecision(
 export const tournamentService = {
   list: async (filters: TournamentListFilters = {}) => tournamentQueries.list(filters),
 
+  listSummary: async (filters: TournamentListFilters = {}) => tournamentQueries.listSummary(filters),
+
+  listSummaryPage: async (filters: TournamentListFilters = {}) => tournamentQueries.listSummaryPage(filters),
+
   create: async (input: CreateTournamentInput) => {
     assertTournamentMoneyPolicy(input);
     assertSchedule(input);
@@ -4801,6 +4805,84 @@ export const tournamentService = {
 
     const events = await tournamentQueries.listStateEvents(tournamentId);
     return { tournament: detail, events };
+  },
+
+  summary: async (tournamentId: string, userId?: string) => {
+    const tournament = await tournamentQueries.findSummaryById(tournamentId);
+    if (!tournament) throw new AppError("Tournament was not found.", 404, "TOURNAMENT_NOT_FOUND");
+    if (userId) {
+      const entries = await tournamentQueries.listEntriesForUser(tournamentId, userId);
+      const entry_members = await tournamentQueries.listEntryMembersForEntries(tournamentId, entries.map((entry) => entry.id));
+      return { tournament, viewer_entries: entries, viewer_entry_members: entry_members };
+    }
+
+    return { tournament };
+  },
+
+  entrants: async (tournamentId: string, view: "summary" | "full" = "summary", userId?: string) => {
+    const tournament = await tournamentQueries.findSummaryById(tournamentId);
+    if (!tournament) throw new AppError("Tournament was not found.", 404, "TOURNAMENT_NOT_FOUND");
+    if (view === "summary" && userId) {
+      const entries = await tournamentQueries.listEntriesForUser(tournamentId, userId);
+      const entry_members = await tournamentQueries.listEntryMembersForEntries(tournamentId, entries.map((entry) => entry.id));
+      return { tournament_id: tournamentId, view, entries, entry_members };
+    }
+
+    const [entries, entry_members] = await Promise.all([
+      tournamentQueries.listEntries(tournamentId),
+      tournamentQueries.listEntryMembers(tournamentId)
+    ]);
+    return { tournament_id: tournamentId, view: "full", entries, entry_members };
+  },
+
+  bracket: async (tournamentId: string, view: "summary" | "full" = "summary") => {
+    const tournament = await tournamentQueries.findSummaryById(tournamentId);
+    if (!tournament) throw new AppError("Tournament was not found.", 404, "TOURNAMENT_NOT_FOUND");
+    if (view === "summary") {
+      const [stages, standings] = await Promise.all([
+        tournamentQueries.listStageSummaries(tournamentId),
+        tournamentQueries.listTournamentStandings(tournamentId, undefined, 25)
+      ]);
+      return { tournament_id: tournamentId, view, stages, rounds: [], matches: [], match_sides: [], match_check_ins: [], standings };
+    }
+
+    const [stages, rounds, matches, match_sides, standings] = await Promise.all([
+      tournamentQueries.listStages(tournamentId),
+      tournamentQueries.listRounds(tournamentId),
+      tournamentQueries.listMatches(tournamentId),
+      tournamentQueries.listMatchSides(tournamentId),
+      tournamentQueries.listTournamentStandings(tournamentId)
+    ]);
+    return { tournament_id: tournamentId, view, stages, rounds, matches, match_sides, match_check_ins: [], standings };
+  },
+
+  funding: async (tournamentId: string, view: "summary" | "full" = "summary") => {
+    const tournament = await tournamentQueries.findSummaryById(tournamentId);
+    if (!tournament) throw new AppError("Tournament was not found.", 404, "TOURNAMENT_NOT_FOUND");
+    if (view === "summary") {
+      const summary = await tournamentQueries.getFundingSummary(tournamentId);
+      return { tournament_id: tournamentId, view, summary, prize_contributions: [], prize_allocations: [] };
+    }
+
+    const [prize_contributions, prize_allocations] = await Promise.all([
+      tournamentQueries.listPrizeContributionsForTournament(tournamentId),
+      tournamentQueries.listPrizeAllocations(tournamentId)
+    ]);
+    return { tournament_id: tournamentId, view, summary: null, prize_contributions, prize_allocations };
+  },
+
+  resultReviews: async (tournamentId: string) => {
+    const tournament = await tournamentQueries.findSummaryById(tournamentId);
+    if (!tournament) throw new AppError("Tournament was not found.", 404, "TOURNAMENT_NOT_FOUND");
+    const result_reviews = await tournamentQueries.listResultReviews(tournamentId);
+    return { tournament_id: tournamentId, result_reviews };
+  },
+
+  activity: async (tournamentId: string) => {
+    const tournament = await tournamentQueries.findSummaryById(tournamentId);
+    if (!tournament) throw new AppError("Tournament was not found.", 404, "TOURNAMENT_NOT_FOUND");
+    const events = await tournamentQueries.listRecentStateEvents(tournamentId, 12);
+    return { tournament_id: tournamentId, events };
   },
 
   listHosts: async (input: { tournamentId: string; actor: AuthenticatedUser }) => {

@@ -92,6 +92,15 @@ function assertActiveWalletStatus(status: string) {
   throw new AppError("This wallet is not active right now.", 409, "WALLET_NOT_ACTIVE");
 }
 
+async function ensureWalletUser(actor: AuthenticatedUser) {
+  await appUserQueries.upsert({
+    id: actor.id,
+    email: actor.email,
+    role: actor.role,
+    status: actor.status
+  });
+}
+
 function maskAccountNumber(accountNumber: string) {
   const digits = accountNumber.replace(/\D+/g, "");
   if (digits.length <= 4) return digits;
@@ -112,7 +121,7 @@ export const walletService = {
         client
       );
       const account = await walletQueries.findOrCreateAccountForUpdate(actor.id, DEFAULT_CURRENCY, client);
-      const ledgerEntries = await walletQueries.listLedgerEntries(account.id, 30, client);
+      const ledgerEntries = await walletQueries.listLedgerEntries(account.id, 30, undefined, client);
       const topups = await walletQueries.listTopups({ userId: actor.id, limit: 20 }, client);
       const payoutRequests = await walletQueries.listPayoutRequests({ userId: actor.id, limit: 20 }, client);
       await client.query("COMMIT");
@@ -123,6 +132,78 @@ export const walletService = {
     } finally {
       client.release();
     }
+  },
+
+  getOverviewSummary: async (actor: AuthenticatedUser) => {
+    const client = await dbPool.connect();
+    try {
+      await client.query("BEGIN");
+      await appUserQueries.upsert(
+        { id: actor.id, email: actor.email, role: actor.role, status: actor.status },
+        client
+      );
+      const account = await walletQueries.findOrCreateAccountForUpdate(actor.id, DEFAULT_CURRENCY, client);
+      await client.query("COMMIT");
+      const [topups, payouts] = await Promise.all([
+        walletQueries.summarizeTopups(actor.id),
+        walletQueries.summarizePayoutRequests(actor.id)
+      ]);
+      return {
+        account: {
+          id: account.id,
+          user_id: account.user_id,
+          currency: account.currency,
+          available_balance_minor: account.available_balance_minor,
+          locked_balance_minor: account.locked_balance_minor,
+          winnings_balance_minor: account.winnings_balance_minor,
+          status: account.status,
+          updated_at: account.updated_at
+        },
+        pending_topups: topups,
+        pending_payouts: payouts
+      };
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  },
+
+  listLedgerEntries: async (actor: AuthenticatedUser, input: { limit?: number; cursor?: string }) => {
+    await ensureWalletUser(actor);
+    const account = await walletQueries.findAccount(actor.id, DEFAULT_CURRENCY);
+    if (!account) return { ledger_entries: [], next_cursor: null };
+    const limit = Math.min(Math.max(input.limit ?? 20, 1), 50);
+    const rows = await walletQueries.listLedgerEntries(account.id, limit + 1, input.cursor);
+    const page = rows.slice(0, limit);
+    return {
+      ledger_entries: page,
+      next_cursor: rows.length > limit ? page.at(-1)?.created_at ?? null : null
+    };
+  },
+
+  listTopups: async (actor: AuthenticatedUser, input: { status?: WalletTopupStatus; limit?: number; cursor?: string }) => {
+    await ensureWalletUser(actor);
+    const limit = Math.min(Math.max(input.limit ?? 10, 1), 50);
+    const rows = await walletQueries.listTopups({ userId: actor.id, status: input.status, limit: limit + 1, cursor: input.cursor });
+    const page = rows.slice(0, limit);
+    return {
+      topups: page,
+      next_cursor: rows.length > limit ? page.at(-1)?.created_at ?? null : null
+    };
+  },
+
+  listPayoutRequests: async (actor: AuthenticatedUser, input: { status?: string; limit?: number; cursor?: string }) => {
+    await ensureWalletUser(actor);
+    const status = input.status as Parameters<typeof walletQueries.listPayoutRequests>[0]["status"];
+    const limit = Math.min(Math.max(input.limit ?? 10, 1), 50);
+    const rows = await walletQueries.listPayoutRequests({ userId: actor.id, status, limit: limit + 1, cursor: input.cursor });
+    const page = rows.slice(0, limit);
+    return {
+      payout_requests: page,
+      next_cursor: rows.length > limit ? page.at(-1)?.created_at ?? null : null
+    };
   },
 
   submitTopup: async (input: SubmitTopupInput) => {

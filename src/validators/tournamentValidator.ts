@@ -133,10 +133,20 @@ export const createTournamentSchema = z
   });
 
 export const listTournamentsQuerySchema = z.object({
+  view: z.enum(["list", "full"]).default("full"),
   status: tournamentStatusSchema.optional(),
   format: tournamentFormatSchema.optional(),
   game_id: z.string().uuid().optional(),
+  cursor: z.string().trim().min(1).max(500).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(50)
+});
+
+export const tournamentDetailQuerySchema = z.object({
+  view: z.enum(["summary", "full"]).default("full")
+});
+
+export const tournamentSliceQuerySchema = z.object({
+  view: z.enum(["summary", "full"]).default("summary")
 });
 
 export const tournamentParamsSchema = z.object({

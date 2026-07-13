@@ -26,6 +26,8 @@ import {
   reviewTournamentContributionSchema,
   seedTournamentSchema,
   submitTournamentContributionSchema,
+  tournamentDetailQuerySchema,
+  tournamentSliceQuerySchema,
   tournamentContributionParamsSchema,
   tournamentMatchParamsSchema,
   tournamentParamsSchema,
@@ -54,8 +56,43 @@ tournamentsRouter.post(
 tournamentsRouter.get(
   "/:id",
   requireAuth,
-  validateRequest({ params: tournamentParamsSchema }),
+  validateRequest({ params: tournamentParamsSchema, query: tournamentDetailQuerySchema }),
   asyncHandler(tournamentController.detail)
+);
+
+tournamentsRouter.get(
+  "/:id/entrants",
+  requireAuth,
+  validateRequest({ params: tournamentParamsSchema, query: tournamentSliceQuerySchema }),
+  asyncHandler(tournamentController.entrants)
+);
+
+tournamentsRouter.get(
+  "/:id/bracket",
+  requireAuth,
+  validateRequest({ params: tournamentParamsSchema, query: tournamentSliceQuerySchema }),
+  asyncHandler(tournamentController.bracket)
+);
+
+tournamentsRouter.get(
+  "/:id/funding",
+  requireAuth,
+  validateRequest({ params: tournamentParamsSchema, query: tournamentSliceQuerySchema }),
+  asyncHandler(tournamentController.funding)
+);
+
+tournamentsRouter.get(
+  "/:id/result-reviews",
+  requireAuth,
+  validateRequest({ params: tournamentParamsSchema }),
+  asyncHandler(tournamentController.resultReviews)
+);
+
+tournamentsRouter.get(
+  "/:id/activity",
+  requireAuth,
+  validateRequest({ params: tournamentParamsSchema }),
+  asyncHandler(tournamentController.activity)
 );
 
 tournamentsRouter.get(

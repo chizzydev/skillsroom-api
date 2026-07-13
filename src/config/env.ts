@@ -22,6 +22,9 @@ const envSchema = z.object({
     .default("postgres://postgres:postgres@localhost:5432/skill_rooms"),
   DB_POOL_MAX: z.coerce.number().int().min(2).max(100).default(10),
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
+  METRICS_EXPORT_ENABLED: envBoolean.default(true),
+  METRICS_BEARER_TOKEN: z.string().min(16).optional(),
+  METRICS_INSTANCE_ID: z.string().trim().min(1).optional(),
   AUTH_PROVIDER: z.enum(["skill-rooms", "dev", "decide-mobile", "jwt"]).default("skill-rooms"),
   SKILL_ROOMS_ACCESS_TOKEN_SECRET: z
     .string()

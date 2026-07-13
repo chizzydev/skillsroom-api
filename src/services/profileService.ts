@@ -96,6 +96,95 @@ export const profileService = {
     };
   },
 
+  getMeSummary: async (actor: AuthenticatedUser) => {
+    await ensureAppUser(actor);
+    const [profile, gameAccounts, payoutProfile] = await Promise.all([
+      profileQueries.findProfileByUserId(actor.id),
+      profileQueries.listGameAccounts(actor.id),
+      profileQueries.findPayoutProfileByUserId(actor.id)
+    ]);
+    const primaryGameAccount = gameAccounts.find((account) => account.is_primary && account.status !== "disabled") ?? null;
+
+    return {
+      user: actor,
+      profile: profile
+        ? {
+            user_id: profile.user_id,
+            username: profile.username,
+            display_name: profile.display_name,
+            avatar_url: profile.avatar_url,
+            region: profile.region,
+            city: profile.city,
+            campus: profile.campus,
+            timezone: profile.timezone,
+            reputation_score: profile.reputation_score,
+            completed_matches: profile.completed_matches,
+            wins: profile.wins,
+            losses: profile.losses,
+            profile_completed_at: profile.profile_completed_at,
+            updated_at: profile.updated_at
+          }
+        : null,
+      payout_profile: payoutProfile
+        ? {
+            user_id: payoutProfile.user_id,
+            recipient_name: payoutProfile.recipient_name,
+            bank_name: payoutProfile.bank_name,
+            account_number_masked: payoutProfile.account_number_masked,
+            currency: payoutProfile.currency,
+            updated_at: payoutProfile.updated_at
+          }
+        : null,
+      primary_game_account: primaryGameAccount
+        ? {
+            id: primaryGameAccount.id,
+            game_id: primaryGameAccount.game_id,
+            handle: primaryGameAccount.handle,
+            platform: primaryGameAccount.platform,
+            region: primaryGameAccount.region,
+            status: primaryGameAccount.status,
+            updated_at: primaryGameAccount.updated_at
+          }
+        : null,
+      game_account_count: gameAccounts.length,
+      completion: {
+        complete: isProfileComplete({
+          username: profile?.username,
+          ageConfirmedAt: profile?.age_confirmed_at,
+          primaryGameAccountCount: primaryGameAccount ? 1 : 0
+        }),
+        missing: [
+          !profile?.username ? "username" : null,
+          !profile?.age_confirmed_at ? "age_confirmation" : null,
+          !primaryGameAccount ? "primary_game_account" : null
+        ].filter(Boolean)
+      }
+    };
+  },
+
+  getMeGameAccounts: async (actor: AuthenticatedUser) => {
+    await ensureAppUser(actor);
+    return { game_accounts: await profileQueries.listGameAccounts(actor.id) };
+  },
+
+  getMePayoutProfile: async (actor: AuthenticatedUser) => {
+    await ensureAppUser(actor);
+    return { payout_profile: await profileQueries.findPayoutProfileByUserId(actor.id) };
+  },
+
+  getMeSettlementHistory: async (actor: AuthenticatedUser, input: { limit?: number }) => {
+    await ensureAppUser(actor);
+    const limit = Math.min(Math.max(input.limit ?? 10, 1), 50);
+    const [payoutHistory, refundHistory] = await Promise.all([
+      settlementQueries.listUserPayoutHistory(actor.id),
+      settlementQueries.listUserRefundHistory(actor.id)
+    ]);
+    return {
+      payout_history: payoutHistory.slice(0, limit),
+      refund_history: refundHistory.slice(0, limit)
+    };
+  },
+
   upsertPayoutProfile: async (input: UpsertPayoutProfileInput): Promise<PlayerPayoutProfile> => {
     const accountNumber = input.accountNumber.replace(/\s+/g, "");
     if (!/^\d{6,20}$/.test(accountNumber)) {

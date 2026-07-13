@@ -11,6 +11,7 @@ import { profileQueries } from "../db/queries/profileQueries.js";
 import { resultQueries } from "../db/queries/resultQueries.js";
 import { settlementQueries } from "../db/queries/settlementQueries.js";
 import { tournamentQueries, type TournamentDetail } from "../db/queries/tournamentQueries.js";
+import type { Queryable } from "../db/dbTypes.js";
 import type { AuthenticatedUser } from "../types/auth.js";
 import type {
   CommunityAnnouncementCategory,
@@ -32,6 +33,7 @@ import type {
 import { AppError } from "../utils/AppError.js";
 import { isProfileComplete, normalizeUsername } from "../utils/identity.js";
 import { scheduleNotificationEmailPayloads, scheduleNotificationEmails } from "./emailNotificationService.js";
+import { internalJobService } from "./internalJobService.js";
 import { realtimeEventService } from "./realtimeEventService.js";
 import { securityEventService } from "./securityEventService.js";
 
@@ -107,6 +109,57 @@ async function loadPublicIdentity(userId: string, db: Parameters<typeof profileQ
     campus: profile.campus,
     rank_path: `/community/players/${encodeURIComponent(userId)}`
   };
+}
+
+async function loadPublicIdentities(userIds: string[], db: Queryable): Promise<Map<string, PublicIdentity | null>> {
+  const uniqueUserIds = [...new Set(userIds.filter(Boolean))];
+  if (!uniqueUserIds.length) return new Map();
+  const result = await db.query<{
+    user_id: string;
+    user_status: string;
+    moderation_status: string | null;
+    username: string | null;
+    display_name: string | null;
+    city: string | null;
+    campus: string | null;
+    visibility: string | null;
+  }>(
+    `SELECT
+       u.id AS user_id,
+       u.status AS user_status,
+       u.moderation_status,
+       p.username,
+       p.display_name,
+       p.city,
+       p.campus,
+       p.visibility
+     FROM app_users u
+     LEFT JOIN player_profiles p ON p.user_id = u.id
+     WHERE u.id = ANY($1::text[])`,
+    [uniqueUserIds]
+  );
+  const rowsByUserId = new Map(result.rows.map((row) => [row.user_id, row]));
+  const identities = new Map<string, PublicIdentity | null>();
+  for (const userId of uniqueUserIds) {
+    const row = rowsByUserId.get(userId);
+    if (!row || !accountPubliclyVisible(row.user_status) || !moderationPubliclyVisible(row.moderation_status ?? undefined)) {
+      identities.set(userId, null);
+      continue;
+    }
+    if (row.visibility !== "public") {
+      identities.set(userId, { user_id: userId, username: null, display_name: null, city: null, campus: null, rank_path: null });
+      continue;
+    }
+    identities.set(userId, {
+      user_id: userId,
+      username: row.username,
+      display_name: row.display_name,
+      city: row.city,
+      campus: row.campus,
+      rank_path: `/community/players/${encodeURIComponent(userId)}`
+    });
+  }
+  return identities;
 }
 
 function publicName(identity: PublicIdentity | null, fallback: string) {
@@ -455,7 +508,7 @@ async function fanoutTournamentAnnouncement(
     }
   }
 
-  await communityQueries.createFeedItem(
+  await internalJobService.enqueueCommunityFeedItem(
     {
       actorUserId: actor.id,
       eventType: "community.announcement.published",
@@ -514,7 +567,7 @@ async function fanoutPlatformAnnouncement(
     }
   }
 
-  await communityQueries.createFeedItem(
+  await internalJobService.enqueueCommunityFeedItem(
     {
       actorUserId: actor.id,
       eventType: "community.announcement.published",
@@ -1119,7 +1172,7 @@ export const communityService = {
         client
       );
 
-      await communityQueries.createFeedItem(
+      await internalJobService.enqueueCommunityFeedItem(
         {
           actorUserId: input.actor.id,
           subjectUserId: inviteeUserId,
@@ -1428,21 +1481,30 @@ export const communityService = {
     }
 
     const championEntry = detail.entries.find((item) => item.id === championStanding.entry_id);
-    const championIdentity = championEntry ? await loadPublicIdentity(championEntry.captain_user_id, dbPool) : null;
-    const placements = await Promise.all(
-      standings.slice(0, 3).map(async (standing) => {
-        const entry = detail.entries.find((item) => item.id === standing.entry_id) ?? null;
-        const identity = entry ? await loadPublicIdentity(entry.captain_user_id, dbPool) : null;
-        return {
-          rank: standing.rank,
-          entry_id: standing.entry_id,
-          entry_name: tournamentEntryLabel(detail, standing.entry_id),
-          player: identity,
-          points: Number(standing.points),
-          record: `${standing.wins}-${standing.losses}-${standing.draws}`
-        };
-      })
+    const placementStandings = standings.slice(0, 3);
+    const placementEntries = placementStandings
+      .map((standing) => detail.entries.find((item) => item.id === standing.entry_id) ?? null)
+      .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
+    const identities = await loadPublicIdentities(
+      [
+        championEntry?.captain_user_id,
+        ...placementEntries.map((entry) => entry.captain_user_id)
+      ].filter((userId): userId is string => Boolean(userId)),
+      dbPool
     );
+    const championIdentity = championEntry ? identities.get(championEntry.captain_user_id) ?? null : null;
+    const placements = placementStandings.map((standing) => {
+      const entry = detail.entries.find((item) => item.id === standing.entry_id) ?? null;
+      const identity = entry ? identities.get(entry.captain_user_id) ?? null : null;
+      return {
+        rank: standing.rank,
+        entry_id: standing.entry_id,
+        entry_name: tournamentEntryLabel(detail, standing.entry_id),
+        player: identity,
+        points: Number(standing.points),
+        record: `${standing.wins}-${standing.losses}-${standing.draws}`
+      };
+    });
 
     const notableMatches = detail.matches
       .filter((item) => ["completed", "active"].includes(item.status))
@@ -1545,10 +1607,12 @@ export const communityService = {
       const opponentParticipant = participants.find((item) => item.id !== approvedClaim.claimed_winner_participant_id) ?? null;
       if (!winnerParticipant) throw new AppError("Approved winner participant was not found.", 404, "MATCH_WINNER_NOT_FOUND");
 
-      const [winnerIdentity, opponentIdentity] = await Promise.all([
-        loadPublicIdentity(winnerParticipant.user_id, client),
-        opponentParticipant ? loadPublicIdentity(opponentParticipant.user_id, client) : Promise.resolve(null)
-      ]);
+      const identities = await loadPublicIdentities(
+        [winnerParticipant.user_id, opponentParticipant?.user_id].filter((userId): userId is string => Boolean(userId)),
+        client
+      );
+      const winnerIdentity = identities.get(winnerParticipant.user_id) ?? null;
+      const opponentIdentity = opponentParticipant ? identities.get(opponentParticipant.user_id) ?? null : null;
 
       return {
         room: {

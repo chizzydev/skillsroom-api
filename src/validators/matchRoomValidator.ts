@@ -37,17 +37,26 @@ export const joinMatchRoomSchema = z.object({
 });
 
 export const listMatchRoomsQuerySchema = z.object({
+  view: z.enum(["list", "full"]).default("full"),
+  cursor: z.string().trim().min(1).max(500).optional(),
+  limit: z.coerce.number().int().min(1).max(50).default(24),
   status: z
     .enum([
+      "draft",
       "open",
       "awaiting_funding",
       "funding_review",
       "funded",
       "active",
+      "awaiting_results",
       "under_review",
       "disputed"
     ])
     .optional()
+});
+
+export const matchRoomDetailQuerySchema = z.object({
+  view: z.enum(["shell", "summary", "full"]).default("full")
 });
 
 export const matchRoomParamsSchema = z.object({

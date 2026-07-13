@@ -1,0 +1,115 @@
+{
+  "apiBaseUrl": "http://localhost:4100",
+  "channelSlug": "chat_load_lab",
+  "fixtureMessages": 20000,
+  "expectedMessageScale": 20000,
+  "userCount": 20,
+  "concurrency": 4,
+  "sseClients": 2,
+  "sseReconnectCycles": 3,
+  "mutationPressure": "off",
+  "durationMs": 10000,
+  "summaries": [
+    {
+      "label": "channels",
+      "count": 17,
+      "ok": 17,
+      "failed": 0,
+      "p50_ms": 211.58,
+      "p95_ms": 681.58,
+      "p99_ms": 681.58,
+      "max_ms": 681.58
+    },
+    {
+      "label": "health",
+      "count": 1,
+      "ok": 1,
+      "failed": 0,
+      "p50_ms": 76.21,
+      "p95_ms": 76.21,
+      "p99_ms": 76.21,
+      "max_ms": 76.21
+    },
+    {
+      "label": "media",
+      "count": 8,
+      "ok": 8,
+      "failed": 0,
+      "p50_ms": 201.62,
+      "p95_ms": 343.59,
+      "p99_ms": 343.59,
+      "max_ms": 343.59
+    },
+    {
+      "label": "messages_list",
+      "count": 25,
+      "ok": 25,
+      "failed": 0,
+      "p50_ms": 513.35,
+      "p95_ms": 1507.7,
+      "p99_ms": 1800.04,
+      "max_ms": 1800.04
+    },
+    {
+      "label": "older_messages",
+      "count": 5,
+      "ok": 5,
+      "failed": 0,
+      "p50_ms": 616.69,
+      "p95_ms": 1293.08,
+      "p99_ms": 1293.08,
+      "max_ms": 1293.08
+    },
+    {
+      "label": "presence",
+      "count": 12,
+      "ok": 12,
+      "failed": 0,
+      "p50_ms": 582.64,
+      "p95_ms": 854.05,
+      "p99_ms": 854.05,
+      "max_ms": 854.05
+    },
+    {
+      "label": "search",
+      "count": 8,
+      "ok": 8,
+      "failed": 0,
+      "p50_ms": 203.05,
+      "p95_ms": 408.96,
+      "p99_ms": 408.96,
+      "max_ms": 408.96
+    },
+    {
+      "label": "sse_reconnect_cycle",
+      "count": 3,
+      "ok": 3,
+      "failed": 0,
+      "p50_ms": 209.83,
+      "p95_ms": 915.42,
+      "p99_ms": 915.42,
+      "max_ms": 915.42
+    },
+    {
+      "label": "thread",
+      "count": 12,
+      "ok": 12,
+      "failed": 0,
+      "p50_ms": 612.59,
+      "p95_ms": 1604.89,
+      "p99_ms": 1604.89,
+      "max_ms": 1604.89
+    }
+  ],
+  "errors": [],
+  "db_pool": {
+    "total_count": 1,
+    "idle_count": 1,
+    "waiting_count": 0
+  },
+  "ci": {
+    "passed": true,
+    "max_failed_requests": 0
+  },
+  "total_requests": 91
+}

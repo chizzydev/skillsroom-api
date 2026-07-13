@@ -15,6 +15,7 @@ import type { JsonRecord } from "../types/domain.js";
 import { AppError } from "../utils/AppError.js";
 import { normalizeUsername } from "../utils/identity.js";
 import { logger } from "../utils/logger.js";
+import { mediaDeliveryMetadata } from "../utils/mediaDelivery.js";
 import { chatPushNotificationService } from "./chatPushNotificationService.js";
 import { chatMediaStorageService } from "./chatMediaStorageService.js";
 import { realtimeEventService } from "./realtimeEventService.js";
@@ -127,6 +128,12 @@ type InlineMessageListSummary = ChatMessage & Partial<Omit<ChatMessageListSummar
 type MessageHydrationInclude = "attachments" | "poll" | "thread" | "all";
 type AttachmentView = Pick<ChatAttachment, "id" | "channel_id" | "message_id" | "attachment_type" | "status" | "mime_type" | "byte_size" | "width" | "height" | "original_name" | "alt_text" | "created_at"> & {
   uploader_label: string;
+  thumbnail_url: string | null;
+  thumbnail_width: number | null;
+  thumbnail_height: number | null;
+  cdn_url: string | null;
+  media_object_path: string | null;
+  original_url_available: boolean;
 };
 
 type PresenceView = Omit<ChatPresence, "metadata"> & {
@@ -388,6 +395,12 @@ function safeSenderLabel(message: Pick<ChatMessage, "sender_display_name" | "sen
 }
 
 function attachmentView(attachment: ChatAttachment): AttachmentView {
+  const delivery = mediaDeliveryMetadata({
+    storageKey: attachment.storage_key,
+    mimeType: attachment.mime_type,
+    width: attachment.width,
+    height: attachment.height
+  });
   return {
     id: attachment.id,
     channel_id: attachment.channel_id,
@@ -401,7 +414,13 @@ function attachmentView(attachment: ChatAttachment): AttachmentView {
     original_name: attachment.original_name,
     alt_text: attachment.alt_text,
     created_at: attachment.created_at,
-    uploader_label: attachment.uploader_display_name || attachment.uploader_username || "Skillsroom player"
+    uploader_label: attachment.uploader_display_name || attachment.uploader_username || "Skillsroom player",
+    thumbnail_url: delivery.thumbnail_url,
+    thumbnail_width: delivery.thumbnail_width,
+    thumbnail_height: delivery.thumbnail_height,
+    cdn_url: delivery.cdn_url,
+    media_object_path: delivery.media_object_path,
+    original_url_available: delivery.original_url_available
   };
 }
 
@@ -780,7 +799,7 @@ async function requireChannelAccess(
   options: RequireChannelAccessOptions = {}
 ) {
   const fastReadOnlyAccess = options.enrichChannel === false && options.autoJoin === false;
-  let channel = fastReadOnlyAccess
+  const channel = fastReadOnlyAccess
     ? await communityMessagingQueries.findChannelAccess(
         isUuid(channelIdOrSlug)
           ? { channelId: channelIdOrSlug, userId: actor.id }
@@ -1623,8 +1642,6 @@ export const communityMessagingService = {
         },
         read_boundary: channel.membership_last_read_at ?? null
       };
-    } catch (error) {
-      throw error;
     } finally {
       client.release();
     }
@@ -1868,8 +1885,6 @@ export const communityMessagingService = {
         cachePresenceCount(channel.id, after.online_count);
       });
       return { channel, presence: summary };
-    } catch (error) {
-      throw error;
     } finally {
       client.release();
     }
@@ -1918,8 +1933,6 @@ export const communityMessagingService = {
         }
       });
       return { channel, presence: summary };
-    } catch (error) {
-      throw error;
     } finally {
       client.release();
     }
@@ -1943,8 +1956,6 @@ export const communityMessagingService = {
         });
       });
       return { channel, membership };
-    } catch (error) {
-      throw error;
     } finally {
       client.release();
     }
@@ -2405,8 +2416,6 @@ export const communityMessagingService = {
         }
       });
       return { message: publicMessage, action: result.action };
-    } catch (error) {
-      throw error;
     } finally {
       client.release();
     }

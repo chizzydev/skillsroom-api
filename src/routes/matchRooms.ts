@@ -7,6 +7,7 @@ import { requireRole } from "../middleware/requireRole.js";
 import { validateRequest } from "../middleware/validateRequest.js";
 import {
   createMatchRoomSchema,
+  matchRoomDetailQuerySchema,
   joinMatchRoomSchema,
   listMatchRoomsQuerySchema,
   matchRoomParamsSchema,
@@ -23,6 +24,12 @@ matchRoomsRouter.get(
   requireAuth,
   validateRequest({ query: listMatchRoomsQuerySchema }),
   asyncHandler(matchRoomController.list)
+);
+
+matchRoomsRouter.get(
+  "/status-counts",
+  requireAuth,
+  asyncHandler(matchRoomController.statusCounts)
 );
 
 matchRoomsRouter.post(
@@ -44,6 +51,13 @@ matchRoomsRouter.get(
   requireAuth,
   validateRequest({ params: matchRoomParamsSchema }),
   asyncHandler(matchRoomController.timeline)
+);
+
+matchRoomsRouter.get(
+  "/:id",
+  requireAuth,
+  validateRequest({ params: matchRoomParamsSchema, query: matchRoomDetailQuerySchema }),
+  asyncHandler(matchRoomController.summary)
 );
 
 matchRoomsRouter.post(

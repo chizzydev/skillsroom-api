@@ -82,6 +82,16 @@ function metadataString(metadata: JsonRecord, key: string) {
 export const matchRoomService = {
   listLobby: async (status: MatchRoomStatus | undefined, actor: AuthenticatedUser) => matchRoomQueries.listLobby(status, actor.id),
 
+  listLobbySummary: async (status: MatchRoomStatus | undefined, actor: AuthenticatedUser) =>
+    matchRoomQueries.listLobbySummary(status, actor.id),
+
+  listLobbySummaryPage: async (
+    input: { status?: MatchRoomStatus; cursor?: string; limit?: number },
+    actor: AuthenticatedUser
+  ) => matchRoomQueries.listLobbySummaryPage({ ...input, actorUserId: actor.id }),
+
+  lobbyStatusCounts: async (actor: AuthenticatedUser) => matchRoomQueries.lobbyStatusCounts(actor.id),
+
   createRoom: async (input: CreateRoomInput): Promise<MatchRoom> => {
     const client = await dbPool.connect();
     try {
@@ -510,6 +520,24 @@ export const matchRoomService = {
       matchRoomQueries.countJoinedParticipants(matchRoomId)
     ]);
     return { room: { ...room, participant_count: participantCount }, participants, events, tournament_match_check_ins };
+  },
+
+  getSummary: async (matchRoomId: string) => {
+    const room = await matchRoomQueries.findSummaryById(matchRoomId);
+    if (!room) {
+      throw new AppError("Match room was not found.", 404, "MATCH_ROOM_NOT_FOUND");
+    }
+
+    return { room };
+  },
+
+  getShell: async (matchRoomId: string) => {
+    const shell = await matchRoomQueries.findShellById(matchRoomId);
+    if (!shell) {
+      throw new AppError("Match room was not found.", 404, "MATCH_ROOM_NOT_FOUND");
+    }
+
+    return shell;
   },
 
   checkInTournamentMatch: async (matchRoomId: string, actor: AuthenticatedUser) => {

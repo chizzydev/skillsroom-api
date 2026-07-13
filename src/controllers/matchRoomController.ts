@@ -22,7 +22,35 @@ function requireUser(req: Request) {
 
 export const matchRoomController = {
   list: async (req: Request, res: Response) => {
-    res.json(ok({ rooms: await matchRoomService.listLobby(req.query.status as MatchRoomStatus | undefined, requireUser(req)) }));
+    const actor = requireUser(req);
+    const status = req.query.status as MatchRoomStatus | undefined;
+    if (req.query.view === "list") {
+      res.json(ok(await matchRoomService.listLobbySummaryPage(
+        {
+          status,
+          cursor: req.query.cursor as string | undefined,
+          limit: req.query.limit as number | undefined
+        },
+        actor
+      )));
+      return;
+    }
+
+    const rooms = await matchRoomService.listLobby(status, actor);
+    res.json(ok({ rooms, next_cursor: null }));
+  },
+
+  statusCounts: async (req: Request, res: Response) => {
+    res.json(ok({ counts: await matchRoomService.lobbyStatusCounts(requireUser(req)) }));
+  },
+
+  summary: async (req: Request, res: Response) => {
+    const id = requiredParam(req.params.id, "id");
+    if (req.query.view === "shell") {
+      res.json(ok(await matchRoomService.getShell(id)));
+      return;
+    }
+    res.json(ok(await matchRoomService.getSummary(id)));
   },
 
   create: async (req: Request, res: Response) => {

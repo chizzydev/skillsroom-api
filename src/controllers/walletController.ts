@@ -4,6 +4,7 @@ import { walletService } from "../services/walletService.js";
 import type { WalletPayoutRequestStatus, WalletTopupStatus } from "../types/domain.js";
 import { AppError } from "../utils/AppError.js";
 import { ok } from "../utils/apiResponse.js";
+import { setCache } from "../utils/httpCache.js";
 
 function requireUser(req: Request) {
   if (!req.authUser) throw new AppError("Authentication is required.", 401, "AUTH_REQUIRED");
@@ -20,8 +21,38 @@ function requiredParam(value: unknown, name: string) {
 
 export const walletController = {
   overview: async (req: Request, res: Response) => {
-    const overview = await walletService.getOverview(requireUser(req));
+    setCache(res, "sensitive");
+    const actor = requireUser(req);
+    const overview = req.query.view === "summary"
+      ? await walletService.getOverviewSummary(actor)
+      : await walletService.getOverview(actor);
     res.json(ok(overview));
+  },
+
+  ledger: async (req: Request, res: Response) => {
+    setCache(res, "sensitive");
+    res.json(ok(await walletService.listLedgerEntries(requireUser(req), {
+      limit: req.query.limit ? Number(req.query.limit) : undefined,
+      cursor: typeof req.query.cursor === "string" ? req.query.cursor : undefined
+    })));
+  },
+
+  topups: async (req: Request, res: Response) => {
+    setCache(res, "sensitive");
+    res.json(ok(await walletService.listTopups(requireUser(req), {
+      status: req.query.status as WalletTopupStatus | undefined,
+      limit: req.query.limit ? Number(req.query.limit) : undefined,
+      cursor: typeof req.query.cursor === "string" ? req.query.cursor : undefined
+    })));
+  },
+
+  payoutRequests: async (req: Request, res: Response) => {
+    setCache(res, "sensitive");
+    res.json(ok(await walletService.listPayoutRequests(requireUser(req), {
+      status: typeof req.query.status === "string" ? req.query.status : undefined,
+      limit: req.query.limit ? Number(req.query.limit) : undefined,
+      cursor: typeof req.query.cursor === "string" ? req.query.cursor : undefined
+    })));
   },
 
   submitTopup: async (req: Request, res: Response) => {

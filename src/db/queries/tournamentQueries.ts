@@ -37,10 +37,50 @@ export type TournamentListFilters = {
   status?: TournamentStatus;
   format?: TournamentFormat;
   gameId?: string;
+  cursor?: string;
   limit?: number;
 };
 
 export type TournamentListRow = Tournament & {
+  game_slug: string;
+  game_name: string;
+  ruleset_slug: string | null;
+  registered_entry_count: number;
+  checked_in_entry_count: number;
+  approved_prize_contribution_minor: number;
+};
+
+export type TournamentSummaryRow = Pick<
+  Tournament,
+  | "id"
+  | "slug"
+  | "title"
+  | "description"
+  | "game_id"
+  | "ruleset_id"
+  | "created_by_user_id"
+  | "format"
+  | "entry_type"
+  | "fee_mode"
+  | "scoring_mode"
+  | "prize_distribution_mode"
+  | "currency"
+  | "entry_fee_amount_minor"
+  | "sponsored_prize_pool_minor"
+  | "guaranteed_prize_pool_minor"
+  | "commission_bps"
+  | "min_entries"
+  | "max_entries"
+  | "team_size_min"
+  | "team_size_max"
+  | "status"
+  | "registration_opens_at"
+  | "registration_closes_at"
+  | "starts_at"
+  | "ends_at"
+  | "created_at"
+  | "updated_at"
+> & {
   game_slug: string;
   game_name: string;
   ruleset_slug: string | null;
@@ -64,6 +104,28 @@ export type TournamentDetail = TournamentListRow & {
   hosts: Array<TournamentHost & { username?: string | null; display_name?: string | null }>;
 };
 
+export type TournamentStageSummaryRow = Pick<
+  TournamentStage,
+  "id" | "tournament_id" | "stage_order" | "stage_type" | "status" | "name" | "starts_at" | "completed_at" | "created_at"
+> & {
+  round_count: number;
+  match_count: number;
+  completed_match_count: number;
+};
+
+export type TournamentFundingSummary = {
+  contribution_count: number;
+  allocation_count: number;
+  approved_contribution_minor: number;
+  planned_allocation_minor: number;
+  paid_allocation_minor: number;
+};
+
+export type TournamentListPage = {
+  tournaments: TournamentSummaryRow[];
+  next_cursor: string | null;
+};
+
 export type TournamentMatchLinkCandidate = TournamentMatch & {
   stage_name: string;
   round_name: string;
@@ -83,6 +145,26 @@ export type TournamentMatchSideForStage = TournamentMatchSideWithEntry & {
   round_number: number;
   bracket_path: string | null;
 };
+
+type TournamentCursor = {
+  created_at: string;
+  id: string;
+};
+
+function encodeTournamentCursor(row: Pick<TournamentSummaryRow, "created_at" | "id">) {
+  return Buffer.from(JSON.stringify({ created_at: row.created_at, id: row.id } satisfies TournamentCursor), "utf8").toString("base64url");
+}
+
+function decodeTournamentCursor(cursor?: string): TournamentCursor | null {
+  if (!cursor) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")) as Partial<TournamentCursor>;
+    if (typeof parsed.id !== "string" || typeof parsed.created_at !== "string") return null;
+    return { created_at: parsed.created_at, id: parsed.id };
+  } catch {
+    return null;
+  }
+}
 
 export type CreateTournamentInput = {
   slug: string;
@@ -114,44 +196,233 @@ export type CreateTournamentInput = {
 };
 
 export const tournamentQueries = {
+  countActivePublicPreviews: async (db: Queryable = dbPool): Promise<number> => {
+    const result = await db.query<{ count: string }>(
+      `SELECT COUNT(*) AS count
+       FROM tournaments
+       WHERE status IN (
+         'published',
+         'registration_open',
+         'registration_locked',
+         'seeding',
+         'in_progress',
+         'awaiting_results',
+         'under_review',
+         'disputed',
+         'settlement_pending'
+       )`
+    );
+    return Number.parseInt(result.rows[0]?.count ?? "0", 10);
+  },
+
   list: async (filters: TournamentListFilters = {}, db: Queryable = dbPool): Promise<TournamentListRow[]> => {
     const result = await db.query<TournamentListRow>(
-      `SELECT
-         t.*,
+      `WITH page AS (
+         SELECT *
+         FROM tournaments t
+         WHERE ($1::tournament_status IS NULL OR t.status = $1)
+           AND ($2::tournament_format IS NULL OR t.format = $2)
+           AND ($3::uuid IS NULL OR t.game_id = $3)
+         ORDER BY t.starts_at NULLS LAST, t.created_at DESC
+         LIMIT $4
+       ),
+       entry_counts AS (
+         SELECT
+           te.tournament_id,
+           COUNT(*) FILTER (WHERE te.status IN ('registered', 'checked_in', 'seeded', 'active', 'eliminated'))::int AS registered_entry_count,
+           COUNT(*) FILTER (WHERE te.status IN ('checked_in', 'seeded', 'active', 'eliminated'))::int AS checked_in_entry_count
+         FROM tournament_entries te
+         WHERE te.tournament_id IN (SELECT id FROM page)
+         GROUP BY te.tournament_id
+       ),
+       contribution_sums AS (
+         SELECT
+           tpc.tournament_id,
+           COALESCE(SUM(tpc.amount_minor) FILTER (WHERE tpc.status = 'approved'), 0)::int AS approved_prize_contribution_minor
+         FROM tournament_prize_contributions tpc
+         WHERE tpc.tournament_id IN (SELECT id FROM page)
+         GROUP BY tpc.tournament_id
+       )
+       SELECT
+         page.*,
          g.slug AS game_slug,
          g.name AS game_name,
          r.slug AS ruleset_slug,
-         (
-           SELECT COUNT(*)::int
-           FROM tournament_entries te
-           WHERE te.tournament_id = t.id
-             AND te.status IN ('registered', 'checked_in', 'seeded', 'active', 'eliminated')
-         ) AS registered_entry_count,
-         (
-           SELECT COUNT(*)::int
-           FROM tournament_entries te
-           WHERE te.tournament_id = t.id
-             AND te.status IN ('checked_in', 'seeded', 'active', 'eliminated')
-         ) AS checked_in_entry_count,
-         (
-           SELECT COALESCE(SUM(tpc.amount_minor), 0)::int
-           FROM tournament_prize_contributions tpc
-           WHERE tpc.tournament_id = t.id
-             AND tpc.status = 'approved'
-         )
-           AS approved_prize_contribution_minor
-       FROM tournaments t
-       INNER JOIN games g ON g.id = t.game_id
-       LEFT JOIN match_rulesets r ON r.id = t.ruleset_id
-       WHERE ($1::tournament_status IS NULL OR t.status = $1)
-         AND ($2::tournament_format IS NULL OR t.format = $2)
-         AND ($3::uuid IS NULL OR t.game_id = $3)
-       ORDER BY t.starts_at NULLS LAST, t.created_at DESC
-       LIMIT $4`,
+         COALESCE(entry_counts.registered_entry_count, 0)::int AS registered_entry_count,
+         COALESCE(entry_counts.checked_in_entry_count, 0)::int AS checked_in_entry_count,
+         COALESCE(contribution_sums.approved_prize_contribution_minor, 0)::int AS approved_prize_contribution_minor
+       FROM page
+       INNER JOIN games g ON g.id = page.game_id
+       LEFT JOIN match_rulesets r ON r.id = page.ruleset_id
+       LEFT JOIN entry_counts ON entry_counts.tournament_id = page.id
+       LEFT JOIN contribution_sums ON contribution_sums.tournament_id = page.id
+       ORDER BY page.starts_at NULLS LAST, page.created_at DESC`,
       [filters.status ?? null, filters.format ?? null, filters.gameId ?? null, filters.limit ?? 50]
     );
 
     return result.rows;
+  },
+
+  listSummary: async (filters: TournamentListFilters = {}, db: Queryable = dbPool): Promise<TournamentSummaryRow[]> => {
+    const result = await db.query<TournamentSummaryRow>(
+      `WITH page AS (
+         SELECT *
+         FROM tournaments t
+         WHERE ($1::tournament_status IS NULL OR t.status = $1)
+           AND ($2::tournament_format IS NULL OR t.format = $2)
+           AND ($3::uuid IS NULL OR t.game_id = $3)
+         ORDER BY t.starts_at NULLS LAST, t.created_at DESC
+         LIMIT $4
+       ),
+       entry_counts AS (
+         SELECT
+           te.tournament_id,
+           COUNT(*) FILTER (WHERE te.status IN ('registered', 'checked_in', 'seeded', 'active', 'eliminated'))::int AS registered_entry_count,
+           COUNT(*) FILTER (WHERE te.status IN ('checked_in', 'seeded', 'active', 'eliminated'))::int AS checked_in_entry_count
+         FROM tournament_entries te
+         WHERE te.tournament_id IN (SELECT id FROM page)
+         GROUP BY te.tournament_id
+       ),
+       contribution_sums AS (
+         SELECT
+           tpc.tournament_id,
+           COALESCE(SUM(tpc.amount_minor) FILTER (WHERE tpc.status = 'approved'), 0)::int AS approved_prize_contribution_minor
+         FROM tournament_prize_contributions tpc
+         WHERE tpc.tournament_id IN (SELECT id FROM page)
+         GROUP BY tpc.tournament_id
+       )
+       SELECT
+         page.id,
+         page.slug,
+         page.title,
+         page.description,
+         page.game_id,
+         page.ruleset_id,
+         page.created_by_user_id,
+         page.format,
+         page.entry_type,
+         page.fee_mode,
+         page.scoring_mode,
+         page.prize_distribution_mode,
+         page.currency,
+         page.entry_fee_amount_minor,
+         page.sponsored_prize_pool_minor,
+         page.guaranteed_prize_pool_minor,
+         page.commission_bps,
+         page.min_entries,
+         page.max_entries,
+         page.team_size_min,
+         page.team_size_max,
+         page.status,
+         page.registration_opens_at,
+         page.registration_closes_at,
+         page.starts_at,
+         page.ends_at,
+         page.created_at,
+         page.updated_at,
+         g.slug AS game_slug,
+         g.name AS game_name,
+         r.slug AS ruleset_slug,
+         COALESCE(entry_counts.registered_entry_count, 0)::int AS registered_entry_count,
+         COALESCE(entry_counts.checked_in_entry_count, 0)::int AS checked_in_entry_count,
+         COALESCE(contribution_sums.approved_prize_contribution_minor, 0)::int AS approved_prize_contribution_minor
+       FROM page
+       INNER JOIN games g ON g.id = page.game_id
+       LEFT JOIN match_rulesets r ON r.id = page.ruleset_id
+       LEFT JOIN entry_counts ON entry_counts.tournament_id = page.id
+       LEFT JOIN contribution_sums ON contribution_sums.tournament_id = page.id
+       ORDER BY page.starts_at NULLS LAST, page.created_at DESC`,
+      [filters.status ?? null, filters.format ?? null, filters.gameId ?? null, filters.limit ?? 50]
+    );
+
+    return result.rows;
+  },
+
+  listSummaryPage: async (filters: TournamentListFilters = {}, db: Queryable = dbPool): Promise<TournamentListPage> => {
+    const cursor = decodeTournamentCursor(filters.cursor);
+    const limit = Math.min(Math.max(filters.limit ?? 24, 1), 100);
+    const result = await db.query<TournamentSummaryRow>(
+      `WITH page AS (
+         SELECT *
+         FROM tournaments t
+         WHERE ($1::tournament_status IS NULL OR t.status = $1)
+           AND ($2::tournament_format IS NULL OR t.format = $2)
+           AND ($3::uuid IS NULL OR t.game_id = $3)
+           AND ($4::timestamptz IS NULL OR (t.created_at, t.id) < ($4::timestamptz, $5::uuid))
+         ORDER BY t.created_at DESC, t.id DESC
+         LIMIT $6
+       ),
+       entry_counts AS (
+         SELECT
+           te.tournament_id,
+           COUNT(*) FILTER (WHERE te.status IN ('registered', 'checked_in', 'seeded', 'active', 'eliminated'))::int AS registered_entry_count,
+           COUNT(*) FILTER (WHERE te.status IN ('checked_in', 'seeded', 'active', 'eliminated'))::int AS checked_in_entry_count
+         FROM tournament_entries te
+         WHERE te.tournament_id IN (SELECT id FROM page)
+         GROUP BY te.tournament_id
+       ),
+       contribution_sums AS (
+         SELECT
+           tpc.tournament_id,
+           COALESCE(SUM(tpc.amount_minor) FILTER (WHERE tpc.status = 'approved'), 0)::int AS approved_prize_contribution_minor
+         FROM tournament_prize_contributions tpc
+         WHERE tpc.tournament_id IN (SELECT id FROM page)
+         GROUP BY tpc.tournament_id
+       )
+       SELECT
+         page.id,
+         page.slug,
+         page.title,
+         page.description,
+         page.game_id,
+         page.ruleset_id,
+         page.created_by_user_id,
+         page.format,
+         page.entry_type,
+         page.fee_mode,
+         page.scoring_mode,
+         page.prize_distribution_mode,
+         page.currency,
+         page.entry_fee_amount_minor,
+         page.sponsored_prize_pool_minor,
+         page.guaranteed_prize_pool_minor,
+         page.commission_bps,
+         page.min_entries,
+         page.max_entries,
+         page.team_size_min,
+         page.team_size_max,
+         page.status,
+         page.registration_opens_at,
+         page.registration_closes_at,
+         page.starts_at,
+         page.ends_at,
+         page.created_at,
+         page.updated_at,
+         g.slug AS game_slug,
+         g.name AS game_name,
+         r.slug AS ruleset_slug,
+         COALESCE(entry_counts.registered_entry_count, 0)::int AS registered_entry_count,
+         COALESCE(entry_counts.checked_in_entry_count, 0)::int AS checked_in_entry_count,
+         COALESCE(contribution_sums.approved_prize_contribution_minor, 0)::int AS approved_prize_contribution_minor
+       FROM page
+       INNER JOIN games g ON g.id = page.game_id
+       LEFT JOIN match_rulesets r ON r.id = page.ruleset_id
+       LEFT JOIN entry_counts ON entry_counts.tournament_id = page.id
+       LEFT JOIN contribution_sums ON contribution_sums.tournament_id = page.id
+       ORDER BY page.created_at DESC, page.id DESC`,
+      [
+        filters.status ?? null,
+        filters.format ?? null,
+        filters.gameId ?? null,
+        cursor?.created_at ?? null,
+        cursor?.id ?? null,
+        limit + 1
+      ]
+    );
+
+    const rows = result.rows.slice(0, limit);
+    const nextRow = result.rows.length > limit ? rows.at(-1) : null;
+    return { tournaments: rows, next_cursor: nextRow ? encodeTournamentCursor(nextRow) : null };
   },
 
   create: async (input: CreateTournamentInput, db: Queryable = dbPool): Promise<Tournament> => {
@@ -233,6 +504,267 @@ export const tournamentQueries = {
   findById: async (id: string, db: Queryable = dbPool): Promise<Tournament | null> => {
     const result = await db.query<Tournament>("SELECT * FROM tournaments WHERE id = $1", [id]);
     return result.rows[0] ?? null;
+  },
+
+  findSummaryById: async (id: string, db: Queryable = dbPool): Promise<TournamentSummaryRow | null> => {
+    const result = await db.query<TournamentSummaryRow>(
+      `SELECT
+         t.id,
+         t.slug,
+         t.title,
+         t.description,
+         t.game_id,
+         t.ruleset_id,
+         t.created_by_user_id,
+         t.format,
+         t.entry_type,
+         t.fee_mode,
+         t.scoring_mode,
+         t.prize_distribution_mode,
+         t.currency,
+         t.entry_fee_amount_minor,
+         t.sponsored_prize_pool_minor,
+         t.guaranteed_prize_pool_minor,
+         t.commission_bps,
+         t.min_entries,
+         t.max_entries,
+         t.team_size_min,
+         t.team_size_max,
+         t.status,
+         t.registration_opens_at,
+         t.registration_closes_at,
+         t.starts_at,
+         t.ends_at,
+         t.created_at,
+         t.updated_at,
+         g.slug AS game_slug,
+         g.name AS game_name,
+         r.slug AS ruleset_slug,
+         (
+           SELECT COUNT(*)::int
+           FROM tournament_entries te
+           WHERE te.tournament_id = t.id
+             AND te.status IN ('registered', 'checked_in', 'seeded', 'active', 'eliminated')
+         ) AS registered_entry_count,
+         (
+           SELECT COUNT(*)::int
+           FROM tournament_entries te
+           WHERE te.tournament_id = t.id
+             AND te.status IN ('checked_in', 'seeded', 'active', 'eliminated')
+         ) AS checked_in_entry_count,
+         (
+           SELECT COALESCE(SUM(tpc.amount_minor), 0)::int
+           FROM tournament_prize_contributions tpc
+           WHERE tpc.tournament_id = t.id
+             AND tpc.status = 'approved'
+         ) AS approved_prize_contribution_minor
+       FROM tournaments t
+       INNER JOIN games g ON g.id = t.game_id
+       LEFT JOIN match_rulesets r ON r.id = t.ruleset_id
+       WHERE t.id = $1`,
+      [id]
+    );
+    return result.rows[0] ?? null;
+  },
+
+  listEntries: async (tournamentId: string, db: Queryable = dbPool): Promise<Array<TournamentEntry & { captain_username: string | null; captain_display_name: string | null }>> => {
+    const result = await db.query<TournamentEntry & { captain_username: string | null; captain_display_name: string | null }>(
+      `SELECT te.*, pp.username AS captain_username, pp.display_name AS captain_display_name
+       FROM tournament_entries te
+       LEFT JOIN player_profiles pp ON pp.user_id = te.captain_user_id
+       WHERE te.tournament_id = $1
+       ORDER BY te.seed NULLS LAST, te.created_at ASC`,
+      [tournamentId]
+    );
+    return result.rows;
+  },
+
+  listEntriesForUser: async (tournamentId: string, userId: string, db: Queryable = dbPool): Promise<Array<TournamentEntry & { captain_username: string | null; captain_display_name: string | null }>> => {
+    const result = await db.query<TournamentEntry & { captain_username: string | null; captain_display_name: string | null }>(
+      `SELECT DISTINCT te.*, pp.username AS captain_username, pp.display_name AS captain_display_name
+       FROM tournament_entries te
+       LEFT JOIN player_profiles pp ON pp.user_id = te.captain_user_id
+       LEFT JOIN tournament_entry_members tem ON tem.entry_id = te.id
+       WHERE te.tournament_id = $1
+         AND (te.captain_user_id = $2 OR tem.user_id = $2)
+       ORDER BY te.seed NULLS LAST, te.created_at ASC`,
+      [tournamentId, userId]
+    );
+    return result.rows;
+  },
+
+  listEntryMembers: async (tournamentId: string, db: Queryable = dbPool): Promise<Array<TournamentEntryMember & { username: string | null; display_name: string | null; game_handle: string | null; game_account_status: string | null }>> => {
+    const result = await db.query<TournamentEntryMember & { username: string | null; display_name: string | null; game_handle: string | null; game_account_status: string | null }>(
+      `SELECT tem.*, pp.username, pp.display_name, uga.handle AS game_handle, uga.status AS game_account_status
+       FROM tournament_entry_members tem
+       LEFT JOIN player_profiles pp ON pp.user_id = tem.user_id
+       LEFT JOIN user_game_accounts uga ON uga.id = tem.game_account_id
+       WHERE tem.tournament_id = $1
+       ORDER BY tem.joined_at ASC`,
+      [tournamentId]
+    );
+    return result.rows;
+  },
+
+  listEntryMembersForEntries: async (tournamentId: string, entryIds: string[], db: Queryable = dbPool): Promise<Array<TournamentEntryMember & { username: string | null; display_name: string | null; game_handle: string | null; game_account_status: string | null }>> => {
+    if (!entryIds.length) return [];
+    const result = await db.query<TournamentEntryMember & { username: string | null; display_name: string | null; game_handle: string | null; game_account_status: string | null }>(
+      `SELECT tem.*, pp.username, pp.display_name, uga.handle AS game_handle, uga.status AS game_account_status
+       FROM tournament_entry_members tem
+       LEFT JOIN player_profiles pp ON pp.user_id = tem.user_id
+       LEFT JOIN user_game_accounts uga ON uga.id = tem.game_account_id
+       WHERE tem.tournament_id = $1
+         AND tem.entry_id = ANY($2::uuid[])
+       ORDER BY tem.joined_at ASC`,
+      [tournamentId, entryIds]
+    );
+    return result.rows;
+  },
+
+  listStages: async (tournamentId: string, db: Queryable = dbPool): Promise<TournamentStage[]> => {
+    const result = await db.query<TournamentStage>(
+      `SELECT * FROM tournament_stages WHERE tournament_id = $1 ORDER BY stage_order ASC`,
+      [tournamentId]
+    );
+    return result.rows;
+  },
+
+  listStageSummaries: async (tournamentId: string, db: Queryable = dbPool): Promise<TournamentStageSummaryRow[]> => {
+    const result = await db.query<TournamentStageSummaryRow>(
+      `WITH round_counts AS (
+         SELECT stage_id, COUNT(*)::int AS round_count
+         FROM tournament_rounds
+         WHERE tournament_id = $1
+         GROUP BY stage_id
+       ),
+       match_counts AS (
+         SELECT
+           stage_id,
+           COUNT(*)::int AS match_count,
+           COUNT(*) FILTER (WHERE status IN ('completed', 'voided', 'cancelled'))::int AS completed_match_count
+         FROM tournament_matches
+         WHERE tournament_id = $1
+         GROUP BY stage_id
+       )
+       SELECT
+         ts.id,
+         ts.tournament_id,
+         ts.stage_order,
+         ts.stage_type,
+         ts.status,
+         ts.name,
+         ts.starts_at,
+         ts.completed_at,
+         ts.created_at,
+         COALESCE(round_counts.round_count, 0)::int AS round_count,
+         COALESCE(match_counts.match_count, 0)::int AS match_count,
+         COALESCE(match_counts.completed_match_count, 0)::int AS completed_match_count
+       FROM tournament_stages ts
+       LEFT JOIN round_counts ON round_counts.stage_id = ts.id
+       LEFT JOIN match_counts ON match_counts.stage_id = ts.id
+       WHERE ts.tournament_id = $1
+       ORDER BY ts.stage_order ASC`,
+      [tournamentId]
+    );
+    return result.rows;
+  },
+
+  listRounds: async (tournamentId: string, db: Queryable = dbPool): Promise<TournamentRound[]> => {
+    const result = await db.query<TournamentRound>(
+      `SELECT * FROM tournament_rounds WHERE tournament_id = $1 ORDER BY round_number ASC`,
+      [tournamentId]
+    );
+    return result.rows;
+  },
+
+  listMatches: async (tournamentId: string, db: Queryable = dbPool): Promise<TournamentMatch[]> => {
+    const result = await db.query<TournamentMatch>(
+      `SELECT * FROM tournament_matches WHERE tournament_id = $1 ORDER BY created_at ASC`,
+      [tournamentId]
+    );
+    return result.rows;
+  },
+
+  listMatchSides: async (tournamentId: string, db: Queryable = dbPool): Promise<TournamentMatchSide[]> => {
+    const result = await db.query<TournamentMatchSide>(
+      `SELECT * FROM tournament_match_sides WHERE tournament_id = $1 ORDER BY created_at ASC`,
+      [tournamentId]
+    );
+    return result.rows;
+  },
+
+  listMatchCheckIns: async (tournamentId: string, db: Queryable = dbPool): Promise<Array<Record<string, unknown>>> => {
+    const result = await db.query<Record<string, unknown>>(
+      `SELECT * FROM tournament_match_check_ins WHERE tournament_id = $1 ORDER BY checked_in_at ASC`,
+      [tournamentId]
+    );
+    return result.rows;
+  },
+
+  listResultReviews: async (tournamentId: string, db: Queryable = dbPool): Promise<TournamentMatchResultReview[]> => {
+    const result = await db.query<TournamentMatchResultReview>(
+      `SELECT * FROM tournament_match_result_reviews WHERE tournament_id = $1 ORDER BY created_at DESC`,
+      [tournamentId]
+    );
+    return result.rows;
+  },
+
+  listPrizeContributionsForTournament: async (tournamentId: string, db: Queryable = dbPool): Promise<TournamentPrizeContribution[]> => {
+    const result = await db.query<TournamentPrizeContribution>(
+      `SELECT * FROM tournament_prize_contributions WHERE tournament_id = $1 ORDER BY created_at ASC`,
+      [tournamentId]
+    );
+    return result.rows;
+  },
+
+  listPrizeAllocations: async (tournamentId: string, db: Queryable = dbPool): Promise<TournamentPrizeAllocation[]> => {
+    const result = await db.query<TournamentPrizeAllocation>(
+      `SELECT * FROM tournament_prize_allocations WHERE tournament_id = $1 ORDER BY rank NULLS LAST, created_at ASC`,
+      [tournamentId]
+    );
+    return result.rows;
+  },
+
+  getFundingSummary: async (tournamentId: string, db: Queryable = dbPool): Promise<TournamentFundingSummary> => {
+    const result = await db.query<TournamentFundingSummary>(
+      `SELECT
+         (
+           SELECT COUNT(*)::int
+           FROM tournament_prize_contributions
+           WHERE tournament_id = $1
+         ) AS contribution_count,
+         (
+           SELECT COUNT(*)::int
+           FROM tournament_prize_allocations
+           WHERE tournament_id = $1
+         ) AS allocation_count,
+         (
+           SELECT COALESCE(SUM(amount_minor), 0)::int
+           FROM tournament_prize_contributions
+           WHERE tournament_id = $1
+             AND status = 'approved'
+         ) AS approved_contribution_minor,
+         (
+           SELECT COALESCE(SUM(amount_minor), 0)::int
+           FROM tournament_prize_allocations
+           WHERE tournament_id = $1
+             AND status IN ('planned', 'reserved')
+         ) AS planned_allocation_minor,
+         (
+           SELECT COALESCE(SUM(amount_minor), 0)::int
+           FROM tournament_prize_allocations
+           WHERE tournament_id = $1
+             AND status = 'paid'
+         ) AS paid_allocation_minor`,
+      [tournamentId]
+    );
+    return result.rows[0] ?? {
+      contribution_count: 0,
+      allocation_count: 0,
+      approved_contribution_minor: 0,
+      planned_allocation_minor: 0,
+      paid_allocation_minor: 0
+    };
   },
 
   upsertHost: async (
@@ -1999,6 +2531,19 @@ export const tournamentQueries = {
     return result.rows;
   },
 
+  listTournamentStandings: async (tournamentId: string, db: Queryable = dbPool, limit?: number): Promise<TournamentStanding[]> => {
+    const safeLimit = limit ? Math.min(Math.max(limit, 1), 100) : null;
+    const result = await db.query<TournamentStanding>(
+      `SELECT *
+       FROM tournament_standings
+       WHERE tournament_id = $1
+       ORDER BY rank NULLS LAST, points DESC, wins DESC, losses ASC
+       LIMIT COALESCE($2::int, 2147483647)`,
+      [tournamentId, safeLimit]
+    );
+    return result.rows;
+  },
+
   listTournamentStandingsForUpdate: async (tournamentId: string, db: Queryable): Promise<TournamentStanding[]> => {
     const result = await db.query<TournamentStanding>(
       `SELECT *
@@ -2364,6 +2909,19 @@ export const tournamentQueries = {
     const row = result.rows[0];
     if (!row) throw new Error("Tournament state event creation failed.");
     return row;
+  },
+
+  listRecentStateEvents: async (tournamentId: string, limit = 12, db: Queryable = dbPool): Promise<TournamentStateEvent[]> => {
+    const safeLimit = Math.min(Math.max(limit, 1), 50);
+    const result = await db.query<TournamentStateEvent>(
+      `SELECT *
+       FROM tournament_state_events
+       WHERE tournament_id = $1
+       ORDER BY created_at DESC, id DESC
+       LIMIT $2`,
+      [tournamentId, safeLimit]
+    );
+    return [...result.rows].reverse();
   },
 
   listStateEvents: async (tournamentId: string, db: Queryable = dbPool): Promise<TournamentStateEvent[]> => {

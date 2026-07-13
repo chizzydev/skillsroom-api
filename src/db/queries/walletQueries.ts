@@ -286,14 +286,16 @@ export const walletQueries = {
   listLedgerEntries: async (
     walletAccountId: string,
     limit = 50,
+    cursor?: string,
     db: Queryable = dbPool
   ): Promise<WalletLedgerEntry[]> => {
     const result = await db.query<WalletLedgerEntryRow>(
       `SELECT * FROM wallet_ledger_entries
        WHERE wallet_account_id = $1
+         AND ($3::timestamptz IS NULL OR created_at < $3)
        ORDER BY created_at DESC
        LIMIT $2`,
-      [walletAccountId, limit]
+      [walletAccountId, limit, cursor ?? null]
     );
     return result.rows.map(mapLedgerEntry);
   },
@@ -412,18 +414,38 @@ export const walletQueries = {
   },
 
   listTopups: async (
-    filters: { userId?: string; status?: WalletTopupStatus; limit?: number },
+    filters: { userId?: string; status?: WalletTopupStatus; limit?: number; cursor?: string },
     db: Queryable = dbPool
   ): Promise<WalletTopup[]> => {
     const result = await db.query<WalletTopupRow>(
       `SELECT * FROM wallet_topups
        WHERE ($1::text IS NULL OR user_id = $1)
          AND ($2::wallet_topup_status IS NULL OR status = $2)
+         AND ($4::timestamptz IS NULL OR created_at < $4)
        ORDER BY created_at DESC
        LIMIT $3`,
-      [filters.userId ?? null, filters.status ?? null, filters.limit ?? 100]
+      [filters.userId ?? null, filters.status ?? null, filters.limit ?? 100, filters.cursor ?? null]
     );
     return result.rows.map(mapTopup);
+  },
+
+  summarizeTopups: async (
+    userId: string,
+    db: Queryable = dbPool
+  ): Promise<{ pending_count: number; pending_amount_minor: number }> => {
+    const result = await db.query<{ pending_count: string | number; pending_amount_minor: string | number }>(
+      `SELECT
+         COUNT(*) FILTER (WHERE status = 'submitted') AS pending_count,
+         COALESCE(SUM(amount_minor) FILTER (WHERE status = 'submitted'), 0) AS pending_amount_minor
+       FROM wallet_topups
+       WHERE user_id = $1`,
+      [userId]
+    );
+    const row = result.rows[0] ?? { pending_count: 0, pending_amount_minor: 0 };
+    return {
+      pending_count: toNumber(row.pending_count),
+      pending_amount_minor: toNumber(row.pending_amount_minor)
+    };
   },
 
   listSuspiciousTopupGroups: async (
@@ -719,18 +741,38 @@ export const walletQueries = {
   },
 
   listPayoutRequests: async (
-    filters: { userId?: string; status?: WalletPayoutRequestStatus; limit?: number },
+    filters: { userId?: string; status?: WalletPayoutRequestStatus; limit?: number; cursor?: string },
     db: Queryable = dbPool
   ): Promise<WalletPayoutRequest[]> => {
     const result = await db.query<WalletPayoutRequestRow>(
       `SELECT * FROM wallet_payout_requests
        WHERE ($1::text IS NULL OR user_id = $1)
          AND ($2::wallet_payout_request_status IS NULL OR status = $2)
+         AND ($4::timestamptz IS NULL OR created_at < $4)
        ORDER BY created_at DESC
        LIMIT $3`,
-      [filters.userId ?? null, filters.status ?? null, filters.limit ?? 100]
+      [filters.userId ?? null, filters.status ?? null, filters.limit ?? 100, filters.cursor ?? null]
     );
     return result.rows.map(mapPayoutRequest);
+  },
+
+  summarizePayoutRequests: async (
+    userId: string,
+    db: Queryable = dbPool
+  ): Promise<{ pending_count: number; pending_amount_minor: number }> => {
+    const result = await db.query<{ pending_count: string | number; pending_amount_minor: string | number }>(
+      `SELECT
+         COUNT(*) FILTER (WHERE status IN ('requested', 'approved')) AS pending_count,
+         COALESCE(SUM(amount_minor) FILTER (WHERE status IN ('requested', 'approved')), 0) AS pending_amount_minor
+       FROM wallet_payout_requests
+       WHERE user_id = $1`,
+      [userId]
+    );
+    const row = result.rows[0] ?? { pending_count: 0, pending_amount_minor: 0 };
+    return {
+      pending_count: toNumber(row.pending_count),
+      pending_amount_minor: toNumber(row.pending_amount_minor)
+    };
   },
 
   listRoomFinancialTimeline: async (

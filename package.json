@@ -22,7 +22,8 @@
     "db:verify": "tsx src/db/verify.ts",
     "db:profile:chat": "tsx src/workers/chat-db-profile.ts",
     "db:seed:chat-heavy": "tsx src/workers/chat-heavy-fixture.ts",
-    "chat:load": "tsx src/workers/chat-load-harness.ts"
+    "chat:load": "tsx src/workers/chat-load-harness.ts",
+    "chat:load:matrix": "tsx src/workers/chat-scale-matrix.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1083.0",

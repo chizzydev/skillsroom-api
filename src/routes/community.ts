@@ -4,6 +4,7 @@ import { requireAuth } from "../middleware/requireAuth.js";
 import { chatMessageMutationLimiter } from "../middleware/rateLimiter.js";
 import { requireRole } from "../middleware/requireRole.js";
 import { validateRequest } from "../middleware/validateRequest.js";
+import { chatPerformanceMetricsService } from "../services/chatPerformanceMetricsService.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import {
   announcementParamsSchema,
@@ -74,6 +75,13 @@ import {
 
 export const communityRouter = Router();
 
+communityRouter.get(
+  "/chat/performance-metrics",
+  requireAuth,
+  requireRole("support"),
+  asyncHandler(communityController.chatPerformanceMetrics)
+);
+communityRouter.use(chatPerformanceMetricsService.observeHttpRequest);
 communityRouter.get(
   "/realtime/stream",
   requireAuth,
@@ -533,6 +541,12 @@ communityRouter.get(
   "/leaderboard/players/:userId",
   validateRequest({ params: leaderboardPlayerParamsSchema, query: leaderboardQuerySchema.omit({ limit: true }) }),
   asyncHandler(communityController.leaderboardPlayer)
+);
+
+communityRouter.get(
+  "/notifications/bootstrap",
+  requireAuth,
+  asyncHandler(communityController.notificationBootstrap)
 );
 
 communityRouter.get(

@@ -52,6 +52,7 @@ const requiredTables = [
   "wallet_topups",
   "wallet_holds",
   "wallet_payout_requests",
+  "internal_jobs",
   "tournaments",
   "tournament_state_events",
   "tournament_entries",

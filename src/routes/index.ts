@@ -11,6 +11,8 @@ import { evidenceAuditRouter } from "./evidenceAudit.js";
 import { gamesRouter } from "./games.js";
 import { healthRouter } from "./health.js";
 import { matchRoomsRouter } from "./matchRooms.js";
+import { metricsRouter } from "./metrics.js";
+import { playerRouter } from "./player.js";
 import { profilesRouter } from "./profiles.js";
 import { streamingAccountsRouter } from "./streamingAccounts.js";
 import { tournamentsRouter } from "./tournaments.js";
@@ -18,11 +20,13 @@ import { walletRouter } from "./wallet.js";
 
 export function registerRoutes(app: Express) {
   app.use("/health", healthRouter);
+  app.use("/metrics", metricsRouter);
   app.use("/auth", authRouter);
   app.use("/community", communityRouter);
   app.use("/evidence", evidenceAuditRouter);
   app.use("/games", gamesRouter);
   app.use("/match-rooms", matchRoomsRouter);
+  app.use("/player", playerRouter);
   app.use("/profiles", profilesRouter);
   app.use("/streaming", streamingAccountsRouter);
   app.use("/tournaments", tournamentsRouter);

@@ -17,6 +17,9 @@ import { asyncHandler } from "../utils/asyncHandler.js";
 export const profilesRouter = Router();
 
 profilesRouter.get("/me", requireAuth, asyncHandler(profileController.me));
+profilesRouter.get("/me/game-accounts", requireAuth, asyncHandler(profileController.meGameAccounts));
+profilesRouter.get("/me/payout-profile", requireAuth, asyncHandler(profileController.mePayoutProfile));
+profilesRouter.get("/me/settlements", requireAuth, asyncHandler(profileController.meSettlementHistory));
 profilesRouter.get(
   "/trust/:userId",
   requireAuth,

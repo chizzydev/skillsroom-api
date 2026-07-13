@@ -31,7 +31,165 @@ export type CreateParticipantInput = {
   metadata?: JsonRecord;
 };
 
+export type MatchRoomListRow = Pick<
+  MatchRoom,
+  | "id"
+  | "game_id"
+  | "ruleset_id"
+  | "room_code"
+  | "status"
+  | "currency"
+  | "entry_amount_minor"
+  | "commission_bps"
+  | "max_participants"
+  | "title"
+  | "created_by_user_id"
+  | "created_at"
+  | "updated_at"
+  | "expires_at"
+> & {
+  participant_count: number;
+  game_slug: string | null;
+  game_name: string | null;
+  ruleset_slug: string | null;
+  ruleset_title: string | null;
+};
+
+export type MatchRoomListPage = {
+  rooms: MatchRoomListRow[];
+  next_cursor: string | null;
+};
+
+export type MatchRoomShell = {
+  room: MatchRoom & { participant_count: number; game_slug: string | null; game_name: string | null; ruleset_slug: string | null; ruleset_title: string | null };
+  participants: MatchParticipant[];
+  tournament_match_check_ins: TournamentMatchCheckIn[];
+};
+
+const defaultVisibleRoomStatuses: MatchRoomStatus[] = [
+  "open",
+  "awaiting_funding",
+  "funding_review",
+  "funded",
+  "active",
+  "awaiting_results",
+  "under_review",
+  "disputed",
+  "settlement_pending",
+  "completed"
+];
+
+type MatchRoomCursor = {
+  created_at: string;
+  id: string;
+};
+
+function encodeCursor(row: Pick<MatchRoomListRow, "created_at" | "id">) {
+  return Buffer.from(JSON.stringify({ created_at: row.created_at, id: row.id } satisfies MatchRoomCursor), "utf8").toString("base64url");
+}
+
+function decodeCursor(cursor?: string): MatchRoomCursor | null {
+  if (!cursor) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")) as Partial<MatchRoomCursor>;
+    if (typeof parsed.created_at !== "string" || typeof parsed.id !== "string") return null;
+    return { created_at: parsed.created_at, id: parsed.id };
+  } catch {
+    return null;
+  }
+}
+
 export const matchRoomQueries = {
+  homeStatusCounts: async (
+    actorUserId: string,
+    db: Queryable = dbPool
+  ): Promise<Partial<Record<MatchRoomStatus, number>>> => {
+    const visibleStatuses: MatchRoomStatus[] = [
+      "open",
+      "awaiting_funding",
+      "funding_review",
+      "funded",
+      "active",
+      "awaiting_results",
+      "under_review",
+      "disputed",
+      "settlement_pending",
+      "completed"
+    ];
+    const result = await db.query<{ status: MatchRoomStatus; count: string }>(
+      `SELECT mr.status, COUNT(*) AS count
+       FROM match_rooms mr
+       WHERE mr.status = ANY($1::match_room_status[])
+          OR (mr.created_by_user_id = $2 AND mr.status = 'draft')
+       GROUP BY mr.status`,
+      [visibleStatuses, actorUserId]
+    );
+
+    return Object.fromEntries(result.rows.map((row) => [row.status, Number.parseInt(row.count, 10)]));
+  },
+
+  listHomePreviews: async (
+    actorUserId: string,
+    limit = 5,
+    db: Queryable = dbPool
+  ): Promise<MatchRoomListRow[]> => {
+    const result = await db.query<MatchRoomListRow>(
+      `SELECT
+         mr.id,
+         mr.game_id,
+         mr.ruleset_id,
+         mr.room_code,
+         mr.status,
+         mr.currency,
+         mr.entry_amount_minor,
+         mr.commission_bps,
+         mr.max_participants,
+         mr.title,
+         mr.created_by_user_id,
+         mr.created_at,
+         mr.updated_at,
+         mr.expires_at,
+         g.slug AS game_slug,
+         g.name AS game_name,
+         r.slug AS ruleset_slug,
+         r.title AS ruleset_title,
+         COUNT(mp.id)::int AS participant_count
+       FROM match_rooms mr
+       LEFT JOIN games g ON g.id = mr.game_id
+       LEFT JOIN match_rulesets r ON r.id = mr.ruleset_id
+       LEFT JOIN match_participants mp
+         ON mp.match_room_id = mr.id
+        AND mp.participant_status = 'joined'
+       WHERE mr.status = ANY($1::match_room_status[])
+          OR (mr.created_by_user_id = $2 AND mr.status = 'draft')
+       GROUP BY mr.id, g.slug, g.name, r.slug, r.title
+       ORDER BY
+         CASE mr.status
+           WHEN 'open' THEN 1
+           WHEN 'awaiting_funding' THEN 2
+           WHEN 'funding_review' THEN 3
+           WHEN 'funded' THEN 4
+           WHEN 'active' THEN 5
+           WHEN 'awaiting_results' THEN 6
+           WHEN 'under_review' THEN 7
+           WHEN 'disputed' THEN 8
+           WHEN 'settlement_pending' THEN 9
+           WHEN 'draft' THEN 10
+           WHEN 'completed' THEN 11
+           ELSE 12
+         END ASC,
+         mr.created_at DESC
+       LIMIT $3`,
+      [
+        ["open", "awaiting_funding", "funding_review", "funded", "active", "awaiting_results", "under_review", "disputed", "settlement_pending", "completed"],
+        actorUserId,
+        Math.min(Math.max(limit, 1), 10)
+      ]
+    );
+
+    return result.rows;
+  },
+
   listLobby: async (
     status?: MatchRoomStatus,
     actorUserId?: string,
@@ -57,6 +215,129 @@ export const matchRoomQueries = {
     );
 
     return result.rows;
+  },
+
+  listLobbySummary: async (
+    status?: MatchRoomStatus,
+    actorUserId?: string,
+    db: Queryable = dbPool
+  ): Promise<MatchRoomListRow[]> => {
+    const visibleStatuses = status
+      ? [status]
+      : ["open", "awaiting_funding", "funding_review", "funded", "active", "under_review", "disputed", "settlement_pending", "completed"];
+    const result = await db.query<MatchRoomListRow>(
+      `SELECT
+         mr.id,
+         mr.game_id,
+         mr.ruleset_id,
+         mr.room_code,
+         mr.status,
+         mr.currency,
+         mr.entry_amount_minor,
+         mr.commission_bps,
+         mr.max_participants,
+         mr.title,
+         mr.created_by_user_id,
+         mr.created_at,
+         mr.updated_at,
+         mr.expires_at,
+         g.slug AS game_slug,
+         g.name AS game_name,
+         r.slug AS ruleset_slug,
+         r.title AS ruleset_title,
+         COUNT(mp.id)::int AS participant_count
+       FROM match_rooms mr
+       LEFT JOIN games g ON g.id = mr.game_id
+       LEFT JOIN match_rulesets r ON r.id = mr.ruleset_id
+       LEFT JOIN match_participants mp
+         ON mp.match_room_id = mr.id
+        AND mp.participant_status = 'joined'
+       WHERE mr.status = ANY($1::match_room_status[])
+          OR ($2::text IS NOT NULL AND $3::boolean AND mr.created_by_user_id = $2 AND mr.status = 'draft')
+       GROUP BY mr.id, g.slug, g.name, r.slug, r.title
+       ORDER BY mr.created_at DESC
+       LIMIT 50`,
+      [visibleStatuses, actorUserId ?? null, !status]
+    );
+
+    return result.rows;
+  },
+
+  listLobbySummaryPage: async (
+    input: { status?: MatchRoomStatus; actorUserId?: string; cursor?: string; limit?: number },
+    db: Queryable = dbPool
+  ): Promise<MatchRoomListPage> => {
+    const visibleStatuses = input.status ? [input.status] : defaultVisibleRoomStatuses;
+    const includeOwnDrafts = !input.status || input.status === "draft";
+    const decodedCursor = decodeCursor(input.cursor);
+    const limit = Math.min(Math.max(input.limit ?? 24, 1), 50);
+    const result = await db.query<MatchRoomListRow>(
+      `SELECT
+         mr.id,
+         mr.game_id,
+         mr.ruleset_id,
+         mr.room_code,
+         mr.status,
+         mr.currency,
+         mr.entry_amount_minor,
+         mr.commission_bps,
+         mr.max_participants,
+         mr.title,
+         mr.created_by_user_id,
+         mr.created_at,
+         mr.updated_at,
+         mr.expires_at,
+         g.slug AS game_slug,
+         g.name AS game_name,
+         r.slug AS ruleset_slug,
+         r.title AS ruleset_title,
+         COUNT(mp.id)::int AS participant_count
+       FROM match_rooms mr
+       LEFT JOIN games g ON g.id = mr.game_id
+       LEFT JOIN match_rulesets r ON r.id = mr.ruleset_id
+       LEFT JOIN match_participants mp
+         ON mp.match_room_id = mr.id
+        AND mp.participant_status = 'joined'
+       WHERE (
+          mr.status = ANY($1::match_room_status[])
+          OR ($2::text IS NOT NULL AND $3::boolean AND mr.created_by_user_id = $2 AND mr.status = 'draft')
+       )
+       AND (
+          $4::timestamptz IS NULL
+          OR (mr.created_at, mr.id) < ($4::timestamptz, $5::uuid)
+       )
+       GROUP BY mr.id, g.slug, g.name, r.slug, r.title
+       ORDER BY mr.created_at DESC, mr.id DESC
+       LIMIT $6`,
+      [
+        visibleStatuses,
+        input.actorUserId ?? null,
+        includeOwnDrafts,
+        decodedCursor?.created_at ?? null,
+        decodedCursor?.id ?? null,
+        limit + 1
+      ]
+    );
+
+    const rows = result.rows.slice(0, limit);
+    const nextRow = result.rows.length > limit ? rows.at(-1) : null;
+    return { rooms: rows, next_cursor: nextRow ? encodeCursor(nextRow) : null };
+  },
+
+  lobbyStatusCounts: async (
+    actorUserId?: string,
+    db: Queryable = dbPool
+  ): Promise<Partial<Record<MatchRoomStatus, number>>> => {
+    const result = await db.query<{ status: MatchRoomStatus; count: string }>(
+      `SELECT mr.status, COUNT(*) AS count
+       FROM match_rooms mr
+       WHERE mr.status = ANY($1::match_room_status[])
+          OR ($2::text IS NOT NULL AND mr.created_by_user_id = $2 AND mr.status = 'draft')
+       GROUP BY mr.status`,
+      [defaultVisibleRoomStatuses, actorUserId ?? null]
+    );
+
+    return Object.fromEntries(result.rows.map((row) => [row.status, Number.parseInt(row.count, 10)]));
   },
 
   create: async (input: CreateMatchRoomInput, db: Queryable = dbPool): Promise<MatchRoom> => {
@@ -110,6 +391,69 @@ export const matchRoomQueries = {
   findById: async (id: string, db: Queryable = dbPool): Promise<MatchRoom | null> => {
     const result = await db.query<MatchRoom>("SELECT * FROM match_rooms WHERE id = $1", [id]);
     return result.rows[0] ?? null;
+  },
+
+  findSummaryById: async (id: string, db: Queryable = dbPool): Promise<MatchRoomListRow | null> => {
+    const result = await db.query<MatchRoomListRow>(
+      `SELECT
+         mr.id,
+         mr.game_id,
+         mr.ruleset_id,
+         mr.room_code,
+         mr.status,
+         mr.currency,
+         mr.entry_amount_minor,
+         mr.commission_bps,
+         mr.max_participants,
+         mr.title,
+         mr.created_by_user_id,
+         mr.created_at,
+         mr.updated_at,
+         mr.expires_at,
+         g.slug AS game_slug,
+         g.name AS game_name,
+         r.slug AS ruleset_slug,
+         r.title AS ruleset_title,
+         COUNT(mp.id)::int AS participant_count
+       FROM match_rooms mr
+       LEFT JOIN games g ON g.id = mr.game_id
+       LEFT JOIN match_rulesets r ON r.id = mr.ruleset_id
+       LEFT JOIN match_participants mp
+         ON mp.match_room_id = mr.id
+        AND mp.participant_status = 'joined'
+       WHERE mr.id = $1
+       GROUP BY mr.id, g.slug, g.name, r.slug, r.title`,
+      [id]
+    );
+    return result.rows[0] ?? null;
+  },
+
+  findShellById: async (id: string, db: Queryable = dbPool): Promise<MatchRoomShell | null> => {
+    const roomResult = await db.query<MatchRoomShell["room"]>(
+      `SELECT
+         mr.*,
+         g.slug AS game_slug,
+         g.name AS game_name,
+         r.slug AS ruleset_slug,
+         r.title AS ruleset_title,
+         COUNT(mp.id)::int AS participant_count
+       FROM match_rooms mr
+       LEFT JOIN games g ON g.id = mr.game_id
+       LEFT JOIN match_rulesets r ON r.id = mr.ruleset_id
+       LEFT JOIN match_participants mp
+         ON mp.match_room_id = mr.id
+        AND mp.participant_status = 'joined'
+       WHERE mr.id = $1
+       GROUP BY mr.id, g.slug, g.name, r.slug, r.title`,
+      [id]
+    );
+    const room = roomResult.rows[0];
+    if (!room) return null;
+    const [participants, tournamentMatchCheckIns] = await Promise.all([
+      matchRoomQueries.listParticipants(id, db),
+      matchRoomQueries.listTournamentMatchCheckIns(id, db)
+    ]);
+    return { room, participants, tournament_match_check_ins: tournamentMatchCheckIns };
   },
 
   updateStatus: async (

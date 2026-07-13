@@ -8,6 +8,9 @@ import { requestWalletPayoutSchema, submitWalletTopupSchema } from "../validator
 export const walletRouter = Router();
 
 walletRouter.get("/", requireAuth, asyncHandler(walletController.overview));
+walletRouter.get("/ledger", requireAuth, asyncHandler(walletController.ledger));
+walletRouter.get("/topups", requireAuth, asyncHandler(walletController.topups));
+walletRouter.get("/payout-requests", requireAuth, asyncHandler(walletController.payoutRequests));
 
 walletRouter.post(
   "/topups",

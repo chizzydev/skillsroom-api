@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 import { profileService } from "../services/profileService.js";
 import { AppError } from "../utils/AppError.js";
 import { ok } from "../utils/apiResponse.js";
+import { sendCachedOk, setCache } from "../utils/httpCache.js";
 
 function requireUser(req: Request) {
   if (!req.authUser) throw new AppError("Authentication is required.", 401, "AUTH_REQUIRED");
@@ -10,7 +11,30 @@ function requireUser(req: Request) {
 
 export const profileController = {
   me: async (req: Request, res: Response) => {
-    res.json(ok(await profileService.getMe(requireUser(req))));
+    const actor = requireUser(req);
+    if (req.query.view === "summary") {
+      sendCachedOk(req, res, await profileService.getMeSummary(actor), "private-summary");
+      return;
+    }
+    setCache(res, "sensitive");
+    res.json(ok(await profileService.getMe(actor)));
+  },
+
+  meGameAccounts: async (req: Request, res: Response) => {
+    setCache(res, "sensitive");
+    res.json(ok(await profileService.getMeGameAccounts(requireUser(req))));
+  },
+
+  mePayoutProfile: async (req: Request, res: Response) => {
+    setCache(res, "sensitive");
+    res.json(ok(await profileService.getMePayoutProfile(requireUser(req))));
+  },
+
+  meSettlementHistory: async (req: Request, res: Response) => {
+    setCache(res, "sensitive");
+    res.json(ok(await profileService.getMeSettlementHistory(requireUser(req), {
+      limit: req.query.limit ? Number(req.query.limit) : undefined
+    })));
   },
 
   upsertProfile: async (req: Request, res: Response) => {

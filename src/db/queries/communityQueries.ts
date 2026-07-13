@@ -359,6 +359,21 @@ export const communityQueries = {
     return result.rows;
   },
 
+  countNotifications: async (
+    userId: string,
+    status?: NotificationStatus,
+    db: Queryable = dbPool
+  ): Promise<number> => {
+    const result = await db.query<{ count: string }>(
+      `SELECT COUNT(*) AS count
+       FROM user_notifications
+       WHERE user_id = $1
+         AND ($2::notification_status IS NULL OR status = $2)`,
+      [userId, status ?? null]
+    );
+    return Number.parseInt(result.rows[0]?.count ?? "0", 10);
+  },
+
   markNotificationRead: async (notificationId: string, userId: string, db: Queryable = dbPool): Promise<UserNotification> => {
     const result = await db.query<UserNotification>(
       `UPDATE user_notifications
@@ -694,7 +709,35 @@ export const communityQueries = {
   listPublicTournamentHighlights: async (limit = 8, db: Queryable = dbPool): Promise<CommunityTournamentHighlightCard[]> => {
     const safeLimit = Math.min(Math.max(limit, 1), 24);
     const result = await db.query<CommunityTournamentHighlightCard>(
-      `SELECT
+      `WITH page AS (
+         SELECT t.*
+         FROM tournaments t
+         WHERE t.status IN ('settlement_pending', 'completed')
+         ORDER BY COALESCE(t.ends_at, t.updated_at) DESC, t.created_at DESC
+         LIMIT $1
+       ),
+       entry_counts AS (
+         SELECT
+           te.tournament_id,
+           COUNT(*) FILTER (WHERE te.status IN ('registered', 'checked_in', 'seeded', 'active', 'eliminated'))::int AS registered_entry_count
+         FROM tournament_entries te
+         WHERE te.tournament_id IN (SELECT id FROM page)
+         GROUP BY te.tournament_id
+       ),
+       completed_matches AS (
+         SELECT tm.tournament_id, COUNT(*)::int AS completed_match_count
+         FROM tournament_matches tm
+         WHERE tm.tournament_id IN (SELECT id FROM page)
+           AND tm.status = 'completed'
+         GROUP BY tm.tournament_id
+       ),
+       contribution_sums AS (
+         SELECT tpc.tournament_id, COALESCE(SUM(tpc.amount_minor) FILTER (WHERE tpc.status = 'approved'), 0)::int AS approved_prize_minor
+         FROM tournament_prize_contributions tpc
+         WHERE tpc.tournament_id IN (SELECT id FROM page)
+         GROUP BY tpc.tournament_id
+       )
+       SELECT
          t.id AS tournament_id,
          t.slug AS tournament_slug,
          t.title,
@@ -705,26 +748,11 @@ export const communityQueries = {
          g.name AS game_name,
          t.currency,
          GREATEST(
-           COALESCE((
-             SELECT SUM(tpc.amount_minor)::int
-             FROM tournament_prize_contributions tpc
-             WHERE tpc.tournament_id = t.id
-               AND tpc.status = 'approved'
-           ), 0),
+           COALESCE(contribution_sums.approved_prize_minor, 0),
            t.sponsored_prize_pool_minor + t.guaranteed_prize_pool_minor
          )::int AS projected_prize_minor,
-         (
-           SELECT COUNT(*)::int
-           FROM tournament_entries te
-           WHERE te.tournament_id = t.id
-             AND te.status IN ('registered', 'checked_in', 'seeded', 'active', 'eliminated')
-         ) AS registered_entry_count,
-         (
-           SELECT COUNT(*)::int
-           FROM tournament_matches tm
-           WHERE tm.tournament_id = t.id
-             AND tm.status = 'completed'
-         ) AS completed_match_count,
+         COALESCE(entry_counts.registered_entry_count, 0)::int AS registered_entry_count,
+         COALESCE(completed_matches.completed_match_count, 0)::int AS completed_match_count,
          champion.entry_id AS champion_entry_id,
          champion.entry_name AS champion_entry_name,
          champion.user_id AS champion_user_id,
@@ -733,8 +761,11 @@ export const communityQueries = {
          runner_up.entry_name AS runner_up_entry_name,
          t.starts_at,
          t.ends_at
-       FROM tournaments t
+       FROM page t
        INNER JOIN games g ON g.id = t.game_id
+       LEFT JOIN entry_counts ON entry_counts.tournament_id = t.id
+       LEFT JOIN completed_matches ON completed_matches.tournament_id = t.id
+       LEFT JOIN contribution_sums ON contribution_sums.tournament_id = t.id
        LEFT JOIN LATERAL (
          SELECT
            ts.entry_id,
@@ -768,8 +799,7 @@ export const communityQueries = {
          ORDER BY (ts.stage_id IS NULL) DESC, ts.updated_at DESC
          LIMIT 1
        ) runner_up ON TRUE
-       WHERE t.status IN ('settlement_pending', 'completed')
-         AND champion.entry_id IS NOT NULL
+       WHERE champion.entry_id IS NOT NULL
        ORDER BY COALESCE(t.ends_at, t.updated_at) DESC, t.created_at DESC
        LIMIT $1`,
       [safeLimit]

@@ -2,11 +2,13 @@ import type { Request, Response } from "express";
 import { communityMessagingService } from "../services/communityMessagingService.js";
 import { communityService } from "../services/communityService.js";
 import { chatMediaStorageService } from "../services/chatMediaStorageService.js";
+import { chatPerformanceMetricsService, measuredChatMetric } from "../services/chatPerformanceMetricsService.js";
 import { mobilePushNotificationService } from "../services/mobilePushNotificationService.js";
 import { realtimeEventService } from "../services/realtimeEventService.js";
 import type { NotificationStatus, RoomInviteStatus } from "../types/domain.js";
 import { AppError } from "../utils/AppError.js";
 import { ok } from "../utils/apiResponse.js";
+import { sendCachedOk } from "../utils/httpCache.js";
 
 function requireUser(req: Request) {
   if (!req.authUser) throw new AppError("Authentication is required.", 401, "AUTH_REQUIRED");
@@ -35,6 +37,10 @@ function decodedHeader(value: unknown) {
 }
 
 export const communityController = {
+  chatPerformanceMetrics: async (_req: Request, res: Response) => {
+    res.json(ok(await chatPerformanceMetricsService.snapshot()));
+  },
+
   realtimeStream: async (req: Request, res: Response) => {
     const actor = requireUser(req);
     const requestedCursor = typeof req.query.cursor === "string" ? req.query.cursor : null;
@@ -42,14 +48,19 @@ export const communityController = {
     let cursor = requestedCursor ?? lastEventId ?? null;
     const limit = req.query.limit ? Number(req.query.limit) : 100;
     let closed = false;
+    let countedClosed = false;
+    chatPerformanceMetricsService.sseOpened();
 
-    req.on("close", () => {
+    const closeStream = () => {
       closed = true;
-    });
+      if (!countedClosed) {
+        countedClosed = true;
+        chatPerformanceMetricsService.sseClosed();
+      }
+    };
 
-    req.on("aborted", () => {
-      closed = true;
-    });
+    req.on("close", closeStream);
+    req.on("aborted", closeStream);
 
     res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
     res.setHeader("Cache-Control", "no-cache, no-transform");
@@ -87,8 +98,8 @@ export const communityController = {
     res.end();
   },
 
-  socialProof: async (_req: Request, res: Response) => {
-    res.json(ok(await communityService.socialProof()));
+  socialProof: async (req: Request, res: Response) => {
+    sendCachedOk(req, res, await communityService.socialProof(), "public-short");
   },
 
   chatChannels: async (req: Request, res: Response) => {
@@ -185,7 +196,7 @@ export const communityController = {
   },
 
   chatMessages: async (req: Request, res: Response) => {
-    res.json(ok(await communityMessagingService.listMessages(
+    res.json(ok(await measuredChatMetric("message_list_latency", () => communityMessagingService.listMessages(
       requireUser(req),
       requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
       {
@@ -195,11 +206,11 @@ export const communityController = {
         limit: req.query.limit ? Number(req.query.limit) : undefined,
         view: req.query.view as "full" | "list" | undefined
       }
-    )));
+    ))));
   },
 
   searchChatMessages: async (req: Request, res: Response) => {
-    res.json(ok(await communityMessagingService.searchMessages(
+    res.json(ok(await measuredChatMetric("search_latency", () => communityMessagingService.searchMessages(
       requireUser(req),
       requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
       {
@@ -213,7 +224,7 @@ export const communityController = {
         cursor: req.query.cursor as string | undefined,
         limit: req.query.limit ? Number(req.query.limit) : undefined
       }
-    )));
+    ))));
   },
 
   chatMessageDetail: async (req: Request, res: Response) => {
@@ -239,7 +250,7 @@ export const communityController = {
   },
 
   chatThread: async (req: Request, res: Response) => {
-    res.json(ok(await communityMessagingService.thread(
+    res.json(ok(await measuredChatMetric("thread_latency", () => communityMessagingService.thread(
       requireUser(req),
       requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
       requiredParam(req.params.messageId, "messageId"),
@@ -248,15 +259,15 @@ export const communityController = {
         limit: req.query.limit ? Number(req.query.limit) : undefined,
         view: req.query.view === "list" ? "list" : undefined
       }
-    )));
+    ))));
   },
 
   chatReactionDetails: async (req: Request, res: Response) => {
-    res.json(ok(await communityMessagingService.reactionDetails(
+    res.json(ok(await measuredChatMetric("reaction_latency", () => communityMessagingService.reactionDetails(
       requireUser(req),
       requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
       requiredParam(req.params.messageId, "messageId")
-    )));
+    ))));
   },
 
   forwardChatMessage: async (req: Request, res: Response) => {
@@ -285,10 +296,10 @@ export const communityController = {
   },
 
   chatMedia: async (req: Request, res: Response) => {
-    res.json(ok(await communityMessagingService.listMedia(requireUser(req), requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"), {
+    res.json(ok(await measuredChatMetric("media_latency", () => communityMessagingService.listMedia(requireUser(req), requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"), {
       before: req.query.before as string | undefined,
       limit: req.query.limit ? Number(req.query.limit) : undefined
-    })));
+    }))));
   },
 
   reserveChatAttachment: async (req: Request, res: Response) => {
@@ -431,7 +442,7 @@ export const communityController = {
   },
 
   sendChatMessage: async (req: Request, res: Response) => {
-    const result = await communityMessagingService.sendMessage(
+    const result = await measuredChatMetric("send_latency", () => communityMessagingService.sendMessage(
       requireUser(req),
       requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
       {
@@ -440,7 +451,7 @@ export const communityController = {
         replyToMessageId: req.body.reply_to_message_id,
         attachmentIds: req.body.attachment_ids
       }
-    );
+    ));
     res.status(201).json(ok(result));
   },
 
@@ -499,12 +510,12 @@ export const communityController = {
   },
 
   reactChatMessage: async (req: Request, res: Response) => {
-    res.json(ok(await communityMessagingService.reactToMessage(
+    res.json(ok(await measuredChatMetric("reaction_latency", () => communityMessagingService.reactToMessage(
       requireUser(req),
       requiredParam(req.params.channelIdOrSlug, "channelIdOrSlug"),
       requiredParam(req.params.messageId, "messageId"),
       { reaction: req.body.reaction }
-    )));
+    ))));
   },
 
   pinChatMessage: async (req: Request, res: Response) => {
@@ -651,7 +662,7 @@ export const communityController = {
   },
 
   announcements: async (req: Request, res: Response) => {
-    res.json(ok(await communityService.announcements({
+    sendCachedOk(req, res, await communityService.announcements({
       scope: req.query.scope as "platform" | "tournament" | undefined,
       tournamentId: req.query.tournament_id as string | undefined,
       category: req.query.category as
@@ -664,7 +675,7 @@ export const communityController = {
         | undefined,
       priority: req.query.priority as "low" | "normal" | "high" | "critical" | undefined,
       limit: req.query.limit ? Number(req.query.limit) : undefined
-    })));
+    }), "public-short");
   },
 
   manageAnnouncements: async (req: Request, res: Response) => {
@@ -686,7 +697,7 @@ export const communityController = {
   },
 
   announcementDetail: async (req: Request, res: Response) => {
-    res.json(ok(await communityService.announcementDetail(requiredParam(req.params.announcementId, "announcementId"))));
+    sendCachedOk(req, res, { announcement: await communityService.announcementDetail(requiredParam(req.params.announcementId, "announcementId")) }, "public-medium");
   },
 
   createAnnouncement: async (req: Request, res: Response) => {
@@ -737,6 +748,22 @@ export const communityController = {
       req.query.status as NotificationStatus | undefined
     );
     res.json(ok({ notifications }));
+  },
+
+  notificationBootstrap: async (req: Request, res: Response) => {
+    const actor = requireUser(req);
+    const [notifications, invites, dmRequests, preferences] = await Promise.all([
+      communityService.listNotifications(actor, "unread"),
+      communityService.listInvites(actor, "pending"),
+      communityMessagingService.listDmRequests(actor),
+      communityService.getPreferences(actor)
+    ]);
+    res.json(ok({
+      notifications,
+      invites,
+      requests: dmRequests.requests,
+      preferences
+    }));
   },
 
   markNotificationRead: async (req: Request, res: Response) => {
@@ -826,17 +853,17 @@ export const communityController = {
   },
 
   highlights: async (req: Request, res: Response) => {
-    res.json(ok(await communityService.highlights(req.query.limit ? Number(req.query.limit) : undefined)));
+    sendCachedOk(req, res, await communityService.highlights(req.query.limit ? Number(req.query.limit) : undefined), "public-short");
   },
 
   clans: async (req: Request, res: Response) => {
-    res.json(ok(await communityService.clans({
+    sendCachedOk(req, res, await communityService.clans({
       gameSlug: req.query.game_slug as string | undefined,
       city: req.query.city as string | undefined,
       campus: req.query.campus as string | undefined,
       region: req.query.region as string | undefined,
       limit: req.query.limit ? Number(req.query.limit) : undefined
-    })));
+    }), "public-medium");
   },
 
   myClan: async (req: Request, res: Response) => {
@@ -861,17 +888,17 @@ export const communityController = {
   },
 
   clanDetail: async (req: Request, res: Response) => {
-    res.json(ok(await communityService.clanDetail(requiredParam(req.params.clanIdOrSlug, "clanIdOrSlug"))));
+    sendCachedOk(req, res, await communityService.clanDetail(requiredParam(req.params.clanIdOrSlug, "clanIdOrSlug")), "public-medium");
   },
 
   tournamentWinnerPage: async (req: Request, res: Response) => {
     const winnerPage = await communityService.tournamentWinnerPage(requiredParam(req.params.tournamentId, "tournamentId"));
-    res.json(ok(winnerPage));
+    sendCachedOk(req, res, winnerPage, "public-medium");
   },
 
   matchWinnerPage: async (req: Request, res: Response) => {
     const winnerPage = await communityService.matchWinnerPage(requiredParam(req.params.matchRoomId, "matchRoomId"));
-    res.json(ok(winnerPage));
+    sendCachedOk(req, res, winnerPage, "public-medium");
   },
 
   createFeedItem: async (req: Request, res: Response) => {

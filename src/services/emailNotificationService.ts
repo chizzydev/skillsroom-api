@@ -1,5 +1,6 @@
 import { Resend } from "resend";
 import { env } from "../config/env.js";
+import { internalJobQueries } from "../db/queries/internalJobQueries.js";
 import { appUserQueries } from "../db/queries/appUserQueries.js";
 import { communityQueries } from "../db/queries/communityQueries.js";
 import type { NotificationPreference, UserNotification } from "../types/domain.js";
@@ -7,7 +8,7 @@ import { logger } from "../utils/logger.js";
 
 const resend = env.RESEND_API_KEY ? new Resend(env.RESEND_API_KEY) : null;
 
-type EmailNotificationPayload = Pick<UserNotification, "user_id" | "title" | "body" | "action_url" | "notification_type">;
+export type EmailNotificationPayload = Pick<UserNotification, "user_id" | "title" | "body" | "action_url" | "notification_type">;
 
 function isNotificationTypeAllowed(notificationType: string, preferences: NotificationPreference) {
   if (!preferences.email_enabled) return false;
@@ -58,26 +59,34 @@ async function deliverNotificationEmail(notification: EmailNotificationPayload) 
 
 export function scheduleNotificationEmails(notifications: UserNotification[]) {
   if (!notifications.length || !emailNotificationsConfigured()) return;
-
-  queueMicrotask(() => {
-    void Promise.allSettled(notifications.map((notification) => deliverNotificationEmail(notification))).then((results) => {
-      const rejected = results.filter((result) => result.status === "rejected");
-      if (rejected.length) {
-        logger.warn({ count: rejected.length }, "Some notification emails failed to send.");
-      }
-    });
+  void enqueueNotificationEmailBatch(notifications).catch((error) => {
+    logger.warn({ err: error }, "Notification email job enqueue failed.");
   });
 }
 
 export function scheduleNotificationEmailPayloads(notifications: EmailNotificationPayload[]) {
   if (!notifications.length || !emailNotificationsConfigured()) return;
-
-  queueMicrotask(() => {
-    void Promise.allSettled(notifications.map((notification) => deliverNotificationEmail(notification))).then((results) => {
-      const rejected = results.filter((result) => result.status === "rejected");
-      if (rejected.length) {
-        logger.warn({ count: rejected.length }, "Some notification emails failed to send.");
-      }
-    });
+  void enqueueNotificationEmailBatch(notifications).catch((error) => {
+    logger.warn({ err: error }, "Notification email job enqueue failed.");
   });
+}
+
+export async function enqueueNotificationEmailBatch(notifications: EmailNotificationPayload[]) {
+  if (!notifications.length || !emailNotificationsConfigured()) return null;
+  return internalJobQueries.enqueue({
+    kind: "notification.email_batch",
+    payload: { notifications },
+    priority: 80,
+    maxAttempts: 3
+  });
+}
+
+export async function deliverNotificationEmailBatch(notifications: EmailNotificationPayload[]) {
+  if (!notifications.length || !emailNotificationsConfigured()) return { sent: 0, failed: 0 };
+  const results = await Promise.allSettled(notifications.map((notification) => deliverNotificationEmail(notification)));
+  const failed = results.filter((result) => result.status === "rejected").length;
+  if (failed) {
+    logger.warn({ count: failed }, "Some notification emails failed to send.");
+  }
+  return { sent: results.length - failed, failed };
 }

@@ -1,10 +1,16 @@
-﻿import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
+import { dbPool } from "../config/db.js";
 import { createDevAccessToken } from "../services/devAuthTokenService.js";
 
 type Metric = { label: string; ms: number; ok: boolean; status?: number; error?: string };
 type LoadUser = { id: string; email: string; role: "player" | "owner" | "moderator"; token: string };
+type WarmupResult = {
+  messageIds: string[];
+  olderCursor: string | null;
+  threadMessageId: string | null;
+};
 
 const apiBaseUrl = (process.env.CHAT_LOAD_API_BASE_URL ?? "http://localhost:4100").replace(/\/$/, "");
 const channelSlug = process.env.CHAT_LOAD_CHANNEL_SLUG ?? "chat_load_lab";
@@ -17,6 +23,12 @@ const requestTimeoutMs = Number(process.env.CHAT_LOAD_REQUEST_TIMEOUT_MS ?? 10_0
 const sendEvery = Number(process.env.CHAT_LOAD_SEND_EVERY ?? 12);
 const reactionEvery = Number(process.env.CHAT_LOAD_REACTION_EVERY ?? 5);
 const typingEvery = Number(process.env.CHAT_LOAD_TYPING_EVERY ?? 9);
+const expectedMessageScale = Number(process.env.CHAT_LOAD_EXPECTED_MESSAGES ?? 5000);
+const sseReconnectCycles = Number(process.env.CHAT_LOAD_SSE_RECONNECT_CYCLES ?? 3);
+const sseReconnectHoldMs = Number(process.env.CHAT_LOAD_SSE_RECONNECT_HOLD_MS ?? 900);
+const sseReconnectPauseMs = Number(process.env.CHAT_LOAD_SSE_RECONNECT_PAUSE_MS ?? 500);
+const maxFailedRequests = Number(process.env.CHAT_LOAD_MAX_FAILED_REQUESTS ?? 0);
+const mutationPressure = process.env.CHAT_LOAD_MUTATION_PRESSURE ?? "on";
 
 function userId(index: number) {
   return `chat-load-user-${String(index).padStart(3, "0")}`;
@@ -44,6 +56,10 @@ function summarize(label: string, metrics: Metric[]) {
     p99_ms: percentile(values, 99),
     max_ms: values.length ? Number(Math.max(...values).toFixed(2)) : null
   };
+}
+
+function allowMutationPressure() {
+  return mutationPressure !== "off";
 }
 
 async function apiRequest<T>(user: LoadUser, method: string, pathname: string, body?: unknown): Promise<T> {
@@ -120,20 +136,60 @@ async function openSse(user: LoadUser, metrics: Metric[], signal: AbortSignal) {
   metrics.push({ label: "sse_stream", ok: true, ms: performance.now() - started, status: events });
 }
 
-async function warmup(users: LoadUser[], metrics: Metric[]) {
+async function exerciseSseReconnect(user: LoadUser, metrics: Metric[]) {
+  for (let cycle = 0; cycle < sseReconnectCycles; cycle += 1) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), sseReconnectHoldMs);
+    await timed(metrics, "sse_reconnect_cycle", async () => {
+      try {
+        const response = await fetch(`${apiBaseUrl}/community/realtime/stream?limit=20`, {
+          headers: { authorization: `Bearer ${user.token}`, accept: "text/event-stream" },
+          signal: controller.signal
+        });
+        if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
+        const reader = response.body.getReader();
+        await reader.read();
+        controller.abort();
+        await reader.cancel().catch(() => undefined);
+      } catch (error) {
+        if (!(error instanceof Error) || error.name !== "AbortError") throw error;
+      }
+    });
+    clearTimeout(timeout);
+    await new Promise((resolve) => setTimeout(resolve, sseReconnectPauseMs));
+  }
+}
+
+async function fixtureMessageCount() {
+  const result = await dbPool.query<{ count: string }>(
+    `SELECT COUNT(*)::text AS count
+     FROM chat_messages msg
+     INNER JOIN chat_channels c ON c.id = msg.channel_id
+     WHERE c.slug = $1 AND msg.metadata->>'fixture' = 'chat-heavy'`,
+    [channelSlug]
+  );
+  return Number(result.rows[0]?.count ?? 0);
+}
+
+async function warmup(users: LoadUser[], metrics: Metric[]): Promise<WarmupResult> {
   const first = users[0]!;
   await timed(metrics, "health", () => fetch(`${apiBaseUrl}/health`).then(async (res) => {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.text();
   }));
   await timed(metrics, "channels", () => apiRequest(first, "GET", "/community/channels"));
-  const messages = await timed<{ data?: { messages?: Array<{ id: string }> } }>(metrics, "messages_list", () =>
+  const messages = await timed<{ data?: { messages?: Array<{ id: string; thread_reply_count?: number }>; page_info?: { older_cursor?: string | null } } }>(metrics, "messages_list", () =>
     apiRequest(first, "GET", `/community/channels/${channelSlug}/messages?limit=80`)
   );
-  return messages?.data?.messages?.map((message) => message.id) ?? [];
+  const rows = messages?.data?.messages ?? [];
+  return {
+    messageIds: rows.map((message) => message.id),
+    olderCursor: messages?.data?.page_info?.older_cursor ?? null,
+    threadMessageId: rows.find((message) => (message.thread_reply_count ?? 0) > 0)?.id ?? rows[0]?.id ?? null
+  };
 }
 
-async function worker(workerIndex: number, users: LoadUser[], metrics: Metric[], stopAt: number, messageIds: string[]) {
+async function worker(workerIndex: number, users: LoadUser[], metrics: Metric[], stopAt: number, warmupResult: WarmupResult) {
   let iteration = 0;
   while (Date.now() < stopAt) {
     const user = users[(workerIndex + iteration) % users.length]!;
@@ -145,30 +201,30 @@ async function worker(workerIndex: number, users: LoadUser[], metrics: Metric[],
     } else if (action === 5) {
       await timed(metrics, "search", () => apiRequest(user, "GET", `/community/channels/${channelSlug}/messages/search?q=Skillsroom&limit=30`));
     } else if (action === 6) {
-      await timed(metrics, "presence", () => apiRequest(user, "GET", `/community/channels/${channelSlug}/presence`));
-    } else if (action === 7 && messageIds.length) {
-      const messageId = messageIds[(workerIndex + iteration) % messageIds.length]!;
+      await timed(metrics, "media", () => apiRequest(user, "GET", `/community/channels/${channelSlug}/media?limit=30`));
+    } else if (action === 7 && warmupResult.messageIds.length && allowMutationPressure()) {
+      const messageId = warmupResult.messageIds[(workerIndex + iteration) % warmupResult.messageIds.length]!;
       await timed(metrics, "reaction", () => apiRequest(user, "POST", `/community/channels/${channelSlug}/messages/${messageId}/reactions`, { reaction: "gg" }));
-    } else if (action === 8) {
-      await timed(metrics, "typing", () => apiRequest(user, "POST", `/community/channels/${channelSlug}/typing`, { is_typing: iteration % 2 === 0 }));
+    } else if (action === 8 && warmupResult.olderCursor) {
+      await timed(metrics, "older_messages", () => apiRequest(user, "GET", `/community/channels/${channelSlug}/messages?limit=80&view=list&cursor=${encodeURIComponent(warmupResult.olderCursor!)}`));
     } else {
-      await timed(metrics, "send_message", () => apiRequest(user, "POST", `/community/channels/${channelSlug}/messages`, {
-        body: `Load harness message ${workerIndex}-${iteration}-${Date.now()}`,
-        client_message_id: `load:${workerIndex}:${iteration}:${Date.now()}`
-      }));
+      await timed(metrics, "presence", () => apiRequest(user, "GET", `/community/channels/${channelSlug}/presence`));
     }
 
-    if (sendEvery > 0 && iteration % sendEvery === 0) {
+    if (warmupResult.threadMessageId && iteration % 7 === 0) {
+      await timed(metrics, "thread", () => apiRequest(user, "GET", `/community/channels/${channelSlug}/messages/${warmupResult.threadMessageId}/thread?limit=40&view=list`));
+    }
+    if (allowMutationPressure() && sendEvery > 0 && iteration % sendEvery === 0) {
       await timed(metrics, "send_message", () => apiRequest(user, "POST", `/community/channels/${channelSlug}/messages`, {
         body: `Scheduled send pressure ${workerIndex}-${iteration}-${Date.now()}`,
         client_message_id: `load-extra:${workerIndex}:${iteration}:${Date.now()}`
       }));
     }
-    if (reactionEvery > 0 && iteration % reactionEvery === 0 && messageIds.length) {
-      const messageId = messageIds[(iteration + workerIndex * 3) % messageIds.length]!;
+    if (allowMutationPressure() && reactionEvery > 0 && iteration % reactionEvery === 0 && warmupResult.messageIds.length) {
+      const messageId = warmupResult.messageIds[(iteration + workerIndex * 3) % warmupResult.messageIds.length]!;
       await timed(metrics, "reaction", () => apiRequest(user, "POST", `/community/channels/${channelSlug}/messages/${messageId}/reactions`, { reaction: "fire" }));
     }
-    if (typingEvery > 0 && iteration % typingEvery === 0) {
+    if (allowMutationPressure() && typingEvery > 0 && iteration % typingEvery === 0) {
       await timed(metrics, "typing", () => apiRequest(user, "POST", `/community/channels/${channelSlug}/typing`, { is_typing: true }));
     }
     iteration += 1;
@@ -182,13 +238,18 @@ async function main() {
   const metrics: Metric[] = [];
   console.log(`Chat load harness: ${apiBaseUrl}, channel=${channelSlug}, users=${userCount}, concurrency=${concurrency}, sse=${sseClients}, duration=${durationMs}ms`);
 
-  const messageIds = await warmup(users, metrics);
-  if (!messageIds.length) throw new Error(`No messages returned for ${channelSlug}. Run npm run db:seed:chat-heavy first.`);
+  const fixtureMessages = await fixtureMessageCount();
+  if (fixtureMessages < expectedMessageScale) {
+    console.log(`Fixture warning: ${channelSlug} has ${fixtureMessages} messages, below expected scale ${expectedMessageScale}. Seed with CHAT_HEAVY_MESSAGE_COUNT=${expectedMessageScale} npm run db:seed:chat-heavy.`);
+  }
+  const warmupResult = await warmup(users, metrics);
+  if (!warmupResult.messageIds.length) throw new Error(`No messages returned for ${channelSlug}. Run npm run db:seed:chat-heavy first.`);
 
   const sseAbort = new AbortController();
   const sseTasks = users.slice(0, sseClients).map((user) => openSse(user, metrics, sseAbort.signal));
+  await exerciseSseReconnect(users[0]!, metrics);
   const stopAt = Date.now() + durationMs;
-  await Promise.all(Array.from({ length: concurrency }, (_, index) => worker(index, users, metrics, stopAt, messageIds)));
+  await Promise.all(Array.from({ length: concurrency }, (_, index) => worker(index, users, metrics, stopAt, warmupResult)));
   sseAbort.abort();
   await Promise.allSettled(sseTasks);
 
@@ -202,14 +263,42 @@ async function main() {
 
   await mkdir(reportDir, { recursive: true });
   const reportPath = path.join(reportDir, `chat-load-${new Date().toISOString().replace(/[:.]/g, "-")}.json`);
-  await writeFile(reportPath, `${JSON.stringify({ apiBaseUrl, channelSlug, userCount, concurrency, sseClients, durationMs, summaries, errors, total_requests: metrics.length }, null, 2)}\n`, "utf8");
+  const report = {
+    apiBaseUrl,
+    channelSlug,
+    fixtureMessages,
+    expectedMessageScale,
+    userCount,
+    concurrency,
+    sseClients,
+    sseReconnectCycles,
+    mutationPressure,
+    durationMs,
+    summaries,
+    errors,
+    db_pool: {
+      total_count: dbPool.totalCount,
+      idle_count: dbPool.idleCount,
+      waiting_count: dbPool.waitingCount
+    },
+    ci: {
+      passed: errors.length <= maxFailedRequests && fixtureMessages >= expectedMessageScale,
+      max_failed_requests: maxFailedRequests
+    },
+    total_requests: metrics.length
+  };
+  await writeFile(reportPath, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+  await writeFile(path.join(reportDir, "chat-load-latest.json"), `${JSON.stringify(report, null, 2)}\n`, "utf8");
   console.log(`Saved chat load report: ${reportPath}`);
 
   const failed = metrics.filter((metric) => !metric.ok).length;
-  if (failed > 0) process.exitCode = 1;
+  if (failed > maxFailedRequests || fixtureMessages < expectedMessageScale) process.exitCode = 1;
+  await dbPool.end();
 }
 
-main().catch((error: unknown) => {
+main().catch(async (error: unknown) => {
   console.error(error instanceof Error ? error.message : error);
+  await dbPool.end().catch(() => undefined);
   process.exitCode = 1;
 });
+

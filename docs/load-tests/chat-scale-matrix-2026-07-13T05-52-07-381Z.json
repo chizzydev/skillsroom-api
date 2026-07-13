@@ -1,0 +1,19 @@
+{
+  "started_at": "2026-07-13T05:52:07.380Z",
+  "duration_ms": 10000,
+  "concurrency": 4,
+  "mutation_pressure": "off",
+  "sse_clients": 2,
+  "message_counts": [
+    20000
+  ],
+  "steps": [
+    {
+      "message_count": 20000,
+      "seed_exit_code": 0,
+      "load_exit_code": 0,
+      "ok": true
+    }
+  ],
+  "ok": true
+}

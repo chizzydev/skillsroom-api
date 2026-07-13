@@ -1,0 +1,105 @@
+{
+  "apiBaseUrl": "http://localhost:4100",
+  "channelSlug": "chat_load_lab",
+  "fixtureMessages": 100000,
+  "expectedMessageScale": 5000,
+  "userCount": 20,
+  "concurrency": 2,
+  "sseClients": 1,
+  "sseReconnectCycles": 3,
+  "mutationPressure": "off",
+  "durationMs": 5000,
+  "summaries": [
+    {
+      "label": "channels",
+      "count": 5,
+      "ok": 5,
+      "failed": 0,
+      "p50_ms": 608.01,
+      "p95_ms": 1841.24,
+      "p99_ms": 1841.24,
+      "max_ms": 1841.24
+    },
+    {
+      "label": "health",
+      "count": 1,
+      "ok": 1,
+      "failed": 0,
+      "p50_ms": 101.61,
+      "p95_ms": 101.61,
+      "p99_ms": 101.61,
+      "max_ms": 101.61
+    },
+    {
+      "label": "media",
+      "count": 2,
+      "ok": 2,
+      "failed": 0,
+      "p50_ms": 344.9,
+      "p95_ms": 388.32,
+      "p99_ms": 388.32,
+      "max_ms": 388.32
+    },
+    {
+      "label": "messages_list",
+      "count": 7,
+      "ok": 7,
+      "failed": 0,
+      "p50_ms": 534.34,
+      "p95_ms": 2254.57,
+      "p99_ms": 2254.57,
+      "max_ms": 2254.57
+    },
+    {
+      "label": "presence",
+      "count": 2,
+      "ok": 2,
+      "failed": 0,
+      "p50_ms": 510.16,
+      "p95_ms": 520.41,
+      "p99_ms": 520.41,
+      "max_ms": 520.41
+    },
+    {
+      "label": "search",
+      "count": 2,
+      "ok": 2,
+      "failed": 0,
+      "p50_ms": 259.46,
+      "p95_ms": 520.79,
+      "p99_ms": 520.79,
+      "max_ms": 520.79
+    },
+    {
+      "label": "sse_reconnect_cycle",
+      "count": 3,
+      "ok": 3,
+      "failed": 0,
+      "p50_ms": 238.55,
+      "p95_ms": 279.72,
+      "p99_ms": 279.72,
+      "max_ms": 279.72
+    },
+    {
+      "label": "thread",
+      "count": 4,
+      "ok": 4,
+      "failed": 0,
+      "p50_ms": 615.25,
+      "p95_ms": 774.17,
+      "p99_ms": 774.17,
+      "max_ms": 774.17
+    }
+  ],
+  "errors": [],
+  "db_pool": {
+    "total_count": 1,
+    "idle_count": 1,
+    "waiting_count": 0
+  },
+  "ci": {
+    "passed": true,
+    "max_failed_requests": 0
+  },
+  "total_requests": 26
+}
