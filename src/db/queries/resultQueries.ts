@@ -192,6 +192,22 @@ export const resultQueries = {
     return row;
   },
 
+  findResponseForParticipant: async (
+    resultClaimId: string,
+    participantId: string,
+    db: Queryable = dbPool
+  ): Promise<MatchResultResponse | null> => {
+    const result = await db.query<MatchResultResponse>(
+      `SELECT *
+       FROM match_result_responses
+       WHERE result_claim_id = $1
+         AND responder_participant_id = $2
+       LIMIT 1`,
+      [resultClaimId, participantId]
+    );
+    return result.rows[0] ?? null;
+  },
+
   listResponsesForRoom: async (matchRoomId: string, db: Queryable = dbPool): Promise<MatchResultResponse[]> => {
     const result = await db.query<MatchResultResponse>(
       `SELECT rr.*

@@ -273,10 +273,9 @@ export const matchRoomService = {
 
       const participants = await matchRoomQueries.listParticipants(room.id, client);
       const joinedParticipants = participants.filter((participant) => participant.participant_status === "joined");
-      const isJoinedParticipant = joinedParticipants.some((participant) => participant.user_id === actor.id);
-      const isOperator = ["moderator", "admin", "owner"].includes(actor.role);
-      if (!isJoinedParticipant && !isOperator) {
-        throw new AppError("Only joined room players or operators can start play.", 403, "ROOM_START_FORBIDDEN");
+      const actorParticipant = joinedParticipants.find((participant) => participant.user_id === actor.id);
+      if (!actorParticipant) {
+        throw new AppError("Only joined room players can confirm match readiness.", 403, "ROOM_START_FORBIDDEN");
       }
 
       if (joinedParticipants.length !== room.max_participants) {
@@ -299,6 +298,75 @@ export const matchRoomService = {
         }
       }
 
+      const startConfirmation = await matchRoomQueries.createStartConfirmation(
+        {
+          matchRoomId: room.id,
+          participantId: actorParticipant.id,
+          userId: actor.id,
+          metadata: {
+            slot: actorParticipant.slot,
+            room_status: room.status,
+            source: "player_match_workspace"
+          }
+        },
+        client
+      );
+
+      const confirmations = await matchRoomQueries.listStartConfirmations(room.id, client);
+      const confirmedParticipantIds = new Set(confirmations.map((confirmation) => confirmation.participant_id));
+      const missingConfirmation = joinedParticipants.find((participant) => !confirmedParticipantIds.has(participant.id));
+
+      if (missingConfirmation) {
+        await matchRoomQueries.createStateEvent(
+          {
+            matchRoomId: room.id,
+            fromStatus: room.status,
+            toStatus: room.status,
+            actorUserId: actor.id,
+            reason: "match_start_confirmed",
+            metadata: {
+              participant_id: actorParticipant.id,
+              start_confirmation_id: startConfirmation.id,
+              confirmed_count: confirmations.length,
+              required_count: joinedParticipants.length
+            }
+          },
+          client
+        );
+        await realtimeEventService.emitMatchRoomEvent(
+          room.id,
+          {
+            eventType: "match.room.start_confirmed",
+            entityType: "match_start_confirmation",
+            entityId: startConfirmation.id,
+            actorUserId: actor.id,
+            tournamentId: tournamentId ?? undefined,
+            payload: {
+              participant_id: actorParticipant.id,
+              confirmed_count: confirmations.length,
+              required_count: joinedParticipants.length,
+              room_status: room.status
+            }
+          },
+          client
+        );
+
+        await client.query("COMMIT");
+        await securityEventService.record({
+          event: "match_room.start_confirmed",
+          actor,
+          message: "Match room player confirmed readiness.",
+          metadata: {
+            match_room_id: room.id,
+            participant_id: actorParticipant.id,
+            confirmed_count: confirmations.length,
+            required_count: joinedParticipants.length
+          }
+        });
+
+        return room;
+      }
+
       const updated = await matchRoomQueries.updateStatus(room.id, "active", client);
       await matchRoomQueries.createStateEvent(
         {
@@ -309,6 +377,8 @@ export const matchRoomService = {
           reason: "match_play_started",
           metadata: {
             started_by_user_id: actor.id,
+            start_confirmation_id: startConfirmation.id,
+            confirmed_participant_ids: confirmations.map((confirmation) => confirmation.participant_id),
             tournament_id: tournamentId,
             tournament_match_id: tournamentMatchId
           }
@@ -513,13 +583,14 @@ export const matchRoomService = {
       throw new AppError("Match room was not found.", 404, "MATCH_ROOM_NOT_FOUND");
     }
 
-    const [events, participants, tournament_match_check_ins, participantCount] = await Promise.all([
+    const [events, participants, tournament_match_check_ins, start_confirmations, participantCount] = await Promise.all([
       matchRoomQueries.listStateEvents(matchRoomId),
       matchRoomQueries.listParticipants(matchRoomId),
       matchRoomQueries.listTournamentMatchCheckIns(matchRoomId),
+      matchRoomQueries.listStartConfirmations(matchRoomId),
       matchRoomQueries.countJoinedParticipants(matchRoomId)
     ]);
-    return { room: { ...room, participant_count: participantCount }, participants, events, tournament_match_check_ins };
+    return { room: { ...room, participant_count: participantCount }, participants, events, tournament_match_check_ins, start_confirmations };
   },
 
   getSummary: async (matchRoomId: string) => {

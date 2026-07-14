@@ -395,6 +395,15 @@ export type TournamentMatchCheckIn = {
   metadata: JsonRecord;
 };
 
+export type MatchStartConfirmation = {
+  id: string;
+  match_room_id: string;
+  participant_id: string;
+  user_id: string;
+  confirmed_at: string;
+  metadata: JsonRecord;
+};
+
 export type ProfileVisibility = "private" | "room_participants" | "public";
 
 export type PlayerProfile = {

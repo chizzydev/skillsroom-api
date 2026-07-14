@@ -1,6 +1,7 @@
 import { dbPool } from "../../config/db.js";
 import type {
   JsonRecord,
+  MatchStartConfirmation,
   MatchParticipant,
   MatchParticipantSlot,
   MatchRoom,
@@ -64,6 +65,7 @@ export type MatchRoomShell = {
   room: MatchRoom & { participant_count: number; game_slug: string | null; game_name: string | null; ruleset_slug: string | null; ruleset_title: string | null };
   participants: MatchParticipant[];
   tournament_match_check_ins: TournamentMatchCheckIn[];
+  start_confirmations: MatchStartConfirmation[];
 };
 
 const defaultVisibleRoomStatuses: MatchRoomStatus[] = [
@@ -449,11 +451,12 @@ export const matchRoomQueries = {
     );
     const room = roomResult.rows[0];
     if (!room) return null;
-    const [participants, tournamentMatchCheckIns] = await Promise.all([
+    const [participants, tournamentMatchCheckIns, startConfirmations] = await Promise.all([
       matchRoomQueries.listParticipants(id, db),
-      matchRoomQueries.listTournamentMatchCheckIns(id, db)
+      matchRoomQueries.listTournamentMatchCheckIns(id, db),
+      matchRoomQueries.listStartConfirmations(id, db)
     ]);
-    return { room, participants, tournament_match_check_ins: tournamentMatchCheckIns };
+    return { room, participants, tournament_match_check_ins: tournamentMatchCheckIns, start_confirmations: startConfirmations };
   },
 
   updateStatus: async (
@@ -640,6 +643,53 @@ export const matchRoomQueries = {
        FROM tournament_match_check_ins
        WHERE match_room_id = $1
        ORDER BY checked_in_at ASC`,
+      [matchRoomId]
+    );
+    return result.rows;
+  },
+
+  createStartConfirmation: async (
+    input: {
+      matchRoomId: string;
+      participantId: string;
+      userId: string;
+      metadata?: JsonRecord;
+    },
+    db: Queryable = dbPool
+  ): Promise<MatchStartConfirmation> => {
+    const result = await db.query<MatchStartConfirmation>(
+      `INSERT INTO match_start_confirmations (
+         match_room_id,
+         participant_id,
+         user_id,
+         metadata
+       )
+       VALUES ($1, $2, $3, $4::jsonb)
+       ON CONFLICT (match_room_id, participant_id)
+       DO UPDATE SET metadata = match_start_confirmations.metadata || EXCLUDED.metadata
+       RETURNING *`,
+      [
+        input.matchRoomId,
+        input.participantId,
+        input.userId,
+        JSON.stringify(input.metadata ?? {})
+      ]
+    );
+
+    const row = result.rows[0];
+    if (!row) throw new Error("Match start confirmation failed.");
+    return row;
+  },
+
+  listStartConfirmations: async (
+    matchRoomId: string,
+    db: Queryable = dbPool
+  ): Promise<MatchStartConfirmation[]> => {
+    const result = await db.query<MatchStartConfirmation>(
+      `SELECT *
+       FROM match_start_confirmations
+       WHERE match_room_id = $1
+       ORDER BY confirmed_at ASC`,
       [matchRoomId]
     );
     return result.rows;

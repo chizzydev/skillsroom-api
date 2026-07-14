@@ -182,6 +182,13 @@ export const resultReviewService = {
       await ensureParticipantUsersExist(participants, input.actor, client);
       const claimant = findActorParticipantOrThrow(participants, input.actor);
       const winner = findParticipantOrThrow(participants, input.claimedWinnerParticipantId);
+      if (winner.id !== claimant.id) {
+        throw new AppError(
+          "Submit your own result claim. The opponent can agree or dispute from their side.",
+          403,
+          "RESULT_CLAIM_WINNER_MUST_BE_SELF"
+        );
+      }
       const evidence = normalizeEvidenceItems(input.evidence);
       const existingOpenClaim = (await resultQueries.listClaimsForRoom(room.id, client)).find((claim) =>
         ["submitted", "opponent_agreed", "opponent_disputed"].includes(claim.status)
@@ -291,8 +298,16 @@ export const resultReviewService = {
       if (!room) throw new AppError("Match room was not found.", 404, "MATCH_ROOM_NOT_FOUND");
       const participants = await matchRoomQueries.listParticipants(room.id, client);
       const responder = findActorParticipantOrThrow(participants, input.actor);
-      if (responder.id === claim.claimant_participant_id) {
-        throw new AppError("Claimant cannot respond to their own result claim.", 409, "CLAIMANT_CANNOT_RESPOND");
+      if (responder.id === claim.claimant_participant_id || responder.id === claim.claimed_winner_participant_id) {
+        throw new AppError(
+          "Only the opponent can respond to this result claim.",
+          409,
+          "RESULT_CLAIM_OPPONENT_RESPONSE_REQUIRED"
+        );
+      }
+      const existingResponse = await resultQueries.findResponseForParticipant(claim.id, responder.id, client);
+      if (existingResponse) {
+        throw new AppError("You have already responded to this result claim.", 409, "RESULT_CLAIM_ALREADY_RESPONDED");
       }
 
       const response = await resultQueries.createResponse(

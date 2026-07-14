@@ -18,6 +18,7 @@ const requiredTables = [
   "match_evidence_items",
   "match_result_responses",
   "match_result_reviews",
+  "match_start_confirmations",
   "match_settlements",
   "match_payouts",
   "match_refunds",
