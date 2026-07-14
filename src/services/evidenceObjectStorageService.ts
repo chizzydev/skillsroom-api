@@ -2,6 +2,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client, S3ServiceException } from "@aws-sdk/client-s3";
 import { env } from "../config/env.js";
+import { AppError } from "../utils/AppError.js";
 
 export type EvidenceObjectStorageProviderName = "local" | "s3_compatible" | "cloudflare_r2";
 
@@ -56,7 +57,13 @@ function isNotFoundError(error: unknown) {
 
 function requireExternalEnv(name: string, value?: string) {
   const trimmed = value?.trim();
-  if (!trimmed) throw new Error(`Missing required evidence storage env: ${name}`);
+  if (!trimmed) {
+    throw new AppError(
+      "Evidence uploads are not configured on the server yet. Ask support to enable secure proof storage.",
+      503,
+      "EVIDENCE_STORAGE_NOT_CONFIGURED"
+    );
+  }
   return trimmed;
 }
 
@@ -244,8 +251,10 @@ export function evidenceObjectStorageProvider() {
 
   if (env.EVIDENCE_STORAGE_PROVIDER === "local") {
     if (!localProviderAllowed()) {
-      throw new Error(
-        'Local evidence storage is disabled in production. Configure EVIDENCE_STORAGE_PROVIDER as "s3_compatible" or "cloudflare_r2".'
+      throw new AppError(
+        "Evidence uploads are not configured on the server yet. Ask support to enable secure proof storage.",
+        503,
+        "EVIDENCE_STORAGE_NOT_CONFIGURED"
       );
     }
     cachedProvider = createLocalProvider();
