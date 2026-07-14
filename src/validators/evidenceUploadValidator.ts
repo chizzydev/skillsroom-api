@@ -14,4 +14,8 @@ export const evidenceUploadParamsSchema = z.object({
   uploadId: z.string().uuid()
 });
 
+export const evidenceFileParamsSchema = z.object({
+  fileName: z.string().trim().regex(/^evidence-v1_[a-zA-Z0-9_-]{1,80}_[a-zA-Z0-9_-]{1,80}_[0-9a-f-]{36}\.(jpg|png|webp|mp4|webm|mov)$/i)
+});
+
 export type InitiateEvidenceUploadInput = z.infer<typeof initiateEvidenceUploadSchema>;

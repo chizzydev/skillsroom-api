@@ -6,7 +6,7 @@ import { requireRole } from "../middleware/requireRole.js";
 import { validateRequest } from "../middleware/validateRequest.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { evidenceAccessAuditSchema, evidenceAuditQuerySchema } from "../validators/evidenceAuditValidator.js";
-import { evidenceUploadParamsSchema, initiateEvidenceUploadSchema } from "../validators/evidenceUploadValidator.js";
+import { evidenceFileParamsSchema, evidenceUploadParamsSchema, initiateEvidenceUploadSchema } from "../validators/evidenceUploadValidator.js";
 
 export const evidenceAuditRouter = Router();
 
@@ -23,6 +23,13 @@ evidenceAuditRouter.get(
   requireRole("support"),
   validateRequest({ query: evidenceAuditQuerySchema }),
   asyncHandler(evidenceAuditController.listAccessEvents)
+);
+
+evidenceAuditRouter.get(
+  "/files/:fileName",
+  requireAuth,
+  validateRequest({ params: evidenceFileParamsSchema }),
+  asyncHandler(evidenceUploadController.readFile)
 );
 
 evidenceAuditRouter.post(

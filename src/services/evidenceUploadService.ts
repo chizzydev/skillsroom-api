@@ -1,5 +1,8 @@
 import crypto from "node:crypto";
+import path from "node:path";
 import { env } from "../config/env.js";
+import { matchRoomQueries } from "../db/queries/matchRoomQueries.js";
+import { tournamentQueries } from "../db/queries/tournamentQueries.js";
 import type { AuthenticatedUser } from "../types/auth.js";
 import { AppError } from "../utils/AppError.js";
 import type { InitiateEvidenceUploadInput } from "../validators/evidenceUploadValidator.js";
@@ -28,6 +31,27 @@ type UploadSession = {
   expiresAt: string;
 };
 
+export type StoredEvidenceMetadata = {
+  version: number;
+  fileName: string;
+  contextId: string;
+  contextType: EvidenceContextType;
+  uploadedByUserId: string;
+  mimeType: string;
+  evidenceType: EvidenceType;
+  byteSize: number;
+  sha256: string;
+  createdAt: string;
+  retention?: {
+    retainUntil?: string;
+    legalHold?: boolean;
+  };
+  cleanup?: {
+    status?: string;
+  };
+};
+
+const evidenceFileNamePattern = /^evidence-v1_[a-zA-Z0-9_-]{1,80}_[a-zA-Z0-9_-]{1,80}_[0-9a-f-]{36}\.(jpg|png|webp|mp4|webm|mov)$/i;
 const allowedTypes = new Map<string, EvidenceRule>([
   ["image/jpeg", { extension: "jpg", evidenceType: "screenshot", maxBytes: 8 * 1024 * 1024, matches: (bytes) => bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff }],
   ["image/png", { extension: "png", evidenceType: "screenshot", maxBytes: 8 * 1024 * 1024, matches: (bytes) => bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) }],
@@ -77,6 +101,58 @@ function metadataRetentionReason(contextType: EvidenceContextType) {
 
 function buildPublicUrl(fileName: string) {
   return `/api/evidence-files/${fileName}`;
+}
+
+function extensionContentType(fileName: string) {
+  const extension = path.extname(fileName).toLowerCase();
+  for (const [mimeType, rule] of allowedTypes.entries()) {
+    if (`.${rule.extension}` === extension) return mimeType;
+  }
+  return "application/octet-stream";
+}
+
+function isActiveOperator(actor: AuthenticatedUser) {
+  return actor.status === "active" && ["support", "moderator", "admin", "owner"].includes(actor.role);
+}
+
+async function canOpenMatchRoomEvidence(actor: AuthenticatedUser, matchRoomId: string) {
+  const shell = await matchRoomQueries.findShellById(matchRoomId);
+  if (!shell?.room) return { allowed: false, reason: "match_room_unavailable" };
+  if (shell.room.created_by_user_id === actor.id) return { allowed: true, reason: "match_room_creator" };
+  const activeParticipant = shell.participants.some(
+    (participant) =>
+      participant.user_id === actor.id &&
+      ["reserved", "joined"].includes(participant.participant_status)
+  );
+  return activeParticipant
+    ? { allowed: true, reason: "match_room_participant" }
+    : { allowed: false, reason: "match_room_forbidden" };
+}
+
+async function canOpenTournamentEvidence(actor: AuthenticatedUser, tournamentId: string) {
+  const tournament = await tournamentQueries.findSummaryById(tournamentId);
+  if (!tournament) return { allowed: false, reason: "tournament_unavailable" };
+  if (tournament.created_by_user_id === actor.id) return { allowed: true, reason: "tournament_creator" };
+  const host = await tournamentQueries.findActiveHostForUser(tournamentId, actor.id);
+  return host
+    ? { allowed: true, reason: "tournament_host" }
+    : { allowed: false, reason: "tournament_forbidden" };
+}
+
+async function decideEvidenceAccess(actor: AuthenticatedUser, metadata: StoredEvidenceMetadata) {
+  if (metadata.uploadedByUserId === actor.id) return { allowed: true, reason: "uploader" };
+  if (isActiveOperator(actor)) return { allowed: true, reason: "operator" };
+  if (metadata.contextType === "match_room") return canOpenMatchRoomEvidence(actor, metadata.contextId);
+  if (metadata.contextType === "tournament") return canOpenTournamentEvidence(actor, metadata.contextId);
+  return { allowed: false, reason: "unknown_context" };
+}
+
+async function readMetadata(fileName: string) {
+  try {
+    return JSON.parse(await evidenceObjectStorageProvider().readMetadata(fileName)) as StoredEvidenceMetadata;
+  } catch {
+    throw new AppError("Evidence file was not found.", 404, "EVIDENCE_FILE_NOT_FOUND");
+  }
 }
 
 export const evidenceUploadService = {
@@ -216,6 +292,55 @@ export const evidenceUploadService = {
         byte_size: bytes.byteLength,
         sha256
       }
+    };
+  },
+
+  readFile: async ({ actor, fileName }: { actor: AuthenticatedUser; fileName: string }) => {
+    const safeName = path.basename(fileName);
+    if (safeName !== fileName || !evidenceFileNamePattern.test(safeName)) {
+      throw new AppError("Invalid evidence file.", 400, "EVIDENCE_FILE_INVALID");
+    }
+
+    const storageProvider = evidenceObjectStorageProvider();
+    const contentType = extensionContentType(safeName);
+    const metadata = await readMetadata(safeName);
+
+    if (metadata.fileName !== safeName || metadata.mimeType !== contentType) {
+      throw new AppError("Evidence file metadata does not match.", 409, "EVIDENCE_METADATA_MISMATCH");
+    }
+
+    if (metadata.cleanup?.status && metadata.cleanup.status !== "active") {
+      throw new AppError("Evidence file is not available in active storage.", 410, "EVIDENCE_FILE_NOT_ACTIVE");
+    }
+
+    const retainUntil = metadata.retention?.retainUntil;
+    const legalHold = Boolean(metadata.retention?.legalHold);
+    if (retainUntil && Date.parse(retainUntil) <= Date.now() && !legalHold) {
+      throw new AppError("Evidence file retention period has expired.", 410, "EVIDENCE_RETENTION_EXPIRED");
+    }
+
+    const decision = await decideEvidenceAccess(actor, metadata);
+    if (!decision.allowed) {
+      throw new AppError("You do not have access to this evidence file.", 403, "EVIDENCE_FILE_FORBIDDEN", { reason: decision.reason });
+    }
+
+    let file: Buffer;
+    try {
+      file = await storageProvider.readActiveFile(safeName);
+    } catch {
+      throw new AppError("Evidence file was not found.", 404, "EVIDENCE_FILE_NOT_FOUND");
+    }
+
+    if (file.byteLength !== metadata.byteSize) {
+      throw new AppError("Evidence file metadata does not match.", 409, "EVIDENCE_METADATA_MISMATCH");
+    }
+
+    return {
+      file,
+      metadata,
+      contentType,
+      accessReason: decision.reason,
+      retentionState: legalHold ? "legal_hold" as const : retainUntil && Date.parse(retainUntil) <= Date.now() ? "expired" as const : "active" as const
     };
   }
 };

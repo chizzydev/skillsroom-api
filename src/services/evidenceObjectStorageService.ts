@@ -134,6 +134,9 @@ function createLocalProvider() {
       await mkdir(localEvidenceRoot(), { recursive: true });
       await writeFile(metadataPath(fileName), `${JSON.stringify(metadata, null, 2)}\n`, options?.exclusive ? { flag: "wx" } : undefined);
     },
+    async readMetadata(fileName: string) {
+      return readFile(metadataPath(fileName), "utf8");
+    },
     async readUploadSession(uploadId: string) {
       return readFile(uploadPath(uploadId, "json"), "utf8");
     },
@@ -226,6 +229,7 @@ function createExternalProvider(config: ExternalProviderConfig) {
     writeActiveFile: (fileName: string, bytes: Buffer, options?: PutObjectOptions) => putObject(activeKey(fileName), bytes, options),
     writeMetadata: (fileName: string, metadata: unknown, options?: PutObjectOptions) =>
       putObject(metadataKey(fileName), Buffer.from(`${JSON.stringify(metadata, null, 2)}\n`), { ...options, contentType: "application/json" }),
+    readMetadata: async (fileName: string) => (await getObject(metadataKey(fileName))).toString("utf8"),
     readUploadSession: async (uploadId: string) => (await getObject(uploadSessionKey(uploadId))).toString("utf8"),
     writeUploadSession: (uploadId: string, session: unknown) =>
       putObject(uploadSessionKey(uploadId), Buffer.from(`${JSON.stringify(session, null, 2)}\n`), { contentType: "application/json" }),
