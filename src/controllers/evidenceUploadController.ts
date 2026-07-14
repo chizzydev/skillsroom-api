@@ -47,6 +47,34 @@ async function recordEvidenceAuditSafe(input: Parameters<typeof evidenceAuditSer
   }
 }
 
+type ByteRange = { start: number; end: number };
+
+function parseByteRange(header: Request["headers"]["range"], size: number): ByteRange | "invalid" | null {
+  const value = Array.isArray(header) ? header[0] : header;
+  if (!value) return null;
+  if (!Number.isSafeInteger(size) || size <= 0) return "invalid";
+
+  const match = /^bytes=(\d*)-(\d*)$/.exec(value.trim());
+  if (!match) return "invalid";
+
+  const [, startRaw, endRaw] = match;
+  if (!startRaw && !endRaw) return "invalid";
+
+  if (!startRaw) {
+    const suffixLength = Number(endRaw);
+    if (!Number.isSafeInteger(suffixLength) || suffixLength <= 0) return "invalid";
+    return { start: Math.max(size - suffixLength, 0), end: size - 1 };
+  }
+
+  const start = Number(startRaw);
+  const end = endRaw ? Number(endRaw) : size - 1;
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || start >= size) {
+    return "invalid";
+  }
+
+  return { start, end: Math.min(end, size - 1) };
+}
+
 export const evidenceUploadController = {
   initiate: async (req: Request, res: Response) => {
     const result = await evidenceUploadService.initiate({
@@ -100,13 +128,30 @@ export const evidenceUploadController = {
 
       res.setHeader("Cache-Control", "private, max-age=300");
       res.setHeader("Content-Disposition", `inline; filename="${result.metadata.fileName}"`);
-      res.setHeader("Content-Length", result.file.byteLength.toString());
       res.setHeader("Content-Security-Policy", "default-src 'none'; img-src 'self' blob:; media-src 'self' blob:; style-src 'none'; script-src 'none'; sandbox");
       res.setHeader("Content-Type", result.contentType);
       res.setHeader("X-Content-Type-Options", "nosniff");
       res.setHeader("X-Evidence-Access", result.accessReason);
       res.setHeader("X-Evidence-Retention-State", result.retentionState);
       if (result.metadata.retention?.retainUntil) res.setHeader("X-Evidence-Retain-Until", result.metadata.retention.retainUntil);
+      res.setHeader("Accept-Ranges", "bytes");
+
+      const range = parseByteRange(req.headers.range, result.file.byteLength);
+      if (range === "invalid") {
+        res.setHeader("Content-Range", `bytes */${result.file.byteLength}`);
+        res.status(416).send();
+        return;
+      }
+
+      if (range) {
+        const chunk = result.file.subarray(range.start, range.end + 1);
+        res.setHeader("Content-Range", `bytes ${range.start}-${range.end}/${result.file.byteLength}`);
+        res.setHeader("Content-Length", chunk.byteLength.toString());
+        res.status(206).send(chunk);
+        return;
+      }
+
+      res.setHeader("Content-Length", result.file.byteLength.toString());
       res.status(200).send(result.file);
     } catch (error) {
       const audit = auditActionForError(error);
