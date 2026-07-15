@@ -259,7 +259,7 @@ function channelListSql() {
    LEFT JOIN unread_counts unread ON unread.channel_id = vc.id
    LEFT JOIN online_counts online ON online.channel_id = vc.id
    ORDER BY
-     CASE vc.slug WHEN 'global_lobby' THEN 0 ELSE 1 END,
+     CASE vc.slug WHEN 'global_lobby' THEN 0 WHEN 'feedback' THEN 1 ELSE 2 END,
      CASE vc.channel_type WHEN 'game' THEN 0 WHEN 'group' THEN 1 WHEN 'tournament' THEN 2 WHEN 'match_room' THEN 3 ELSE 4 END,
      vc.last_message_at DESC NULLS LAST,
      vc.created_at DESC`;
