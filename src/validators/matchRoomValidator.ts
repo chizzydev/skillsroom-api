@@ -50,7 +50,12 @@ export const listMatchRoomsQuerySchema = z.object({
       "active",
       "awaiting_results",
       "under_review",
-      "disputed"
+      "disputed",
+      "settlement_pending",
+      "completed",
+      "cancelled",
+      "refunded",
+      "voided"
     ])
     .optional()
 });
