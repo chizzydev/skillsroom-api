@@ -856,7 +856,7 @@ export const communityQueries = {
            + COALESCE((SELECT COUNT(*)::int FROM tournaments WHERE status IN ('settlement_pending', 'completed')), 0)
          )::int AS winners_crowned,
          (
-           COALESCE((SELECT COUNT(*)::int FROM match_result_reviews WHERE decision IN ('approve_claim', 'reject_claim', 'void_match')), 0)
+           COALESCE((SELECT COUNT(*)::int FROM match_result_reviews WHERE decision IN ('approve_claim', 'approve_no_response', 'reject_claim', 'void_match')), 0)
            + COALESCE((SELECT COUNT(*)::int FROM tournament_match_result_reviews WHERE decision IN ('confirm_score', 'void_match', 'forfeit_entry', 'no_show_entry', 'disqualify_entry')), 0)
          )::int AS disputes_resolved,
          COALESCE((SELECT COUNT(*)::int FROM app_users WHERE status = 'active'), 0) AS players_registered,

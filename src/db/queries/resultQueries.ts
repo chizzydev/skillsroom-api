@@ -39,9 +39,10 @@ export const resultQueries = {
          claimed_winner_participant_id,
          claimed_winner_user_id,
          score_summary,
-         note
+         note,
+         opponent_response_due_at
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, NOW() + INTERVAL '24 hours')
        RETURNING *`,
       [
         input.matchRoomId,
@@ -156,6 +157,64 @@ export const resultQueries = {
     const row = result.rows[0];
     if (!row) throw new Error("Result claim update failed.");
     return row;
+  },
+
+  markOpponentResponseOverdue: async (
+    claimId: string,
+    db: Queryable
+  ): Promise<MatchResultClaim> => {
+    const result = await db.query<MatchResultClaim>(
+      `UPDATE match_result_claims
+       SET opponent_response_overdue_at = COALESCE(opponent_response_overdue_at, NOW()),
+           updated_at = NOW()
+       WHERE id = $1
+         AND status = 'submitted'
+         AND opponent_response_due_at IS NOT NULL
+         AND opponent_response_due_at <= NOW()
+       RETURNING *`,
+      [claimId]
+    );
+
+    const row = result.rows[0];
+    if (!row) throw new Error("Result claim overdue update failed.");
+    return row;
+  },
+
+  markOpponentResponseReminderSent: async (
+    claimId: string,
+    db: Queryable
+  ): Promise<MatchResultClaim> => {
+    const result = await db.query<MatchResultClaim>(
+      `UPDATE match_result_claims
+       SET opponent_response_reminder_sent_at = COALESCE(opponent_response_reminder_sent_at, NOW()),
+           updated_at = NOW()
+       WHERE id = $1
+         AND status = 'submitted'
+         AND opponent_response_due_at IS NOT NULL
+         AND opponent_response_due_at > NOW()
+       RETURNING *`,
+      [claimId]
+    );
+
+    const row = result.rows[0];
+    if (!row) throw new Error("Result claim reminder update failed.");
+    return row;
+  },
+
+  listDueSubmittedClaims: async (limit: number, db: Queryable = dbPool): Promise<MatchResultClaim[]> => {
+    const safeLimit = Math.min(Math.max(limit, 1), 100);
+    const result = await db.query<MatchResultClaim>(
+      `SELECT *
+       FROM match_result_claims
+       WHERE status = 'submitted'
+         AND opponent_response_due_at IS NOT NULL
+         AND opponent_response_due_at <= NOW()
+         AND opponent_response_overdue_at IS NULL
+       ORDER BY opponent_response_due_at ASC, created_at ASC
+       LIMIT $1`,
+      [safeLimit]
+    );
+    return result.rows;
   },
 
   createResponse: async (

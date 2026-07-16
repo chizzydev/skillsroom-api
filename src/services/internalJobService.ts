@@ -17,7 +17,9 @@ export type InternalJobKind =
   | "realtime.emit_tournament"
   | "mobile_push.process"
   | "notification.email_batch"
-  | "community.feed_item.create";
+  | "community.feed_item.create"
+  | "result_claim.response_reminder"
+  | "result_claim.response_due_check";
 
 type RealtimePayload = {
   eventType: string;
@@ -185,6 +187,20 @@ async function handleCommunityFeedItemCreate(payload: JsonRecord) {
   });
 }
 
+async function handleResultClaimResponseDueCheck(payload: JsonRecord) {
+  const resultClaimId = payloadString(payload, "resultClaimId");
+  if (!resultClaimId) throw new Error("Result claim response due job is missing resultClaimId.");
+  const { resultReviewService } = await import("./resultReviewService.js");
+  await resultReviewService.markSubmittedClaimOverdue(resultClaimId);
+}
+
+async function handleResultClaimResponseReminder(payload: JsonRecord) {
+  const resultClaimId = payloadString(payload, "resultClaimId");
+  if (!resultClaimId) throw new Error("Result claim response reminder job is missing resultClaimId.");
+  const { resultReviewService } = await import("./resultReviewService.js");
+  await resultReviewService.sendSubmittedClaimResponseReminder(resultClaimId);
+}
+
 async function handleJob(job: InternalJob) {
   switch (job.kind as InternalJobKind) {
     case "realtime.emit_for_users":
@@ -208,6 +224,12 @@ async function handleJob(job: InternalJob) {
       return;
     case "community.feed_item.create":
       await handleCommunityFeedItemCreate(job.payload);
+      return;
+    case "result_claim.response_reminder":
+      await handleResultClaimResponseReminder(job.payload);
+      return;
+    case "result_claim.response_due_check":
+      await handleResultClaimResponseDueCheck(job.payload);
       return;
     default:
       throw new Error(`Unsupported internal job kind: ${job.kind}`);
