@@ -98,6 +98,10 @@ function resultActionUrl(matchRoomId: string) {
   return `/matches/${encodeURIComponent(matchRoomId)}#result`;
 }
 
+function resultResponseActionUrl(matchRoomId: string) {
+  return `/matches/${encodeURIComponent(matchRoomId)}#result-response`;
+}
+
 function responseDueLabel(value?: string | null) {
   if (!value) return `${RESULT_RESPONSE_WINDOW_HOURS} hours`;
   return new Date(value).toLocaleString("en-NG", {
@@ -160,7 +164,7 @@ async function notifyOpponentsOfResultClaim(
         actorUserId,
         title: "Respond to match result",
         body: `A player submitted a result for ${room.title ?? room.room_code}. Agree or dispute it by ${responseDueLabel(claim.opponent_response_due_at)}.`,
-        actionUrl: resultActionUrl(room.id),
+        actionUrl: resultResponseActionUrl(room.id),
         notificationType: "match_result_response_required",
         matchRoomId: room.id,
         metadata: {
@@ -639,7 +643,7 @@ export const resultReviewService = {
             userId: opponent.user_id,
             title: "Result response due soon",
             body: `A result claim in ${room.title ?? room.room_code} still needs your agree or dispute response by ${responseDueLabel(claim.opponent_response_due_at)}.`,
-            actionUrl: resultActionUrl(room.id),
+            actionUrl: resultResponseActionUrl(room.id),
             notificationType: "match_result_response_reminder",
             matchRoomId: room.id,
             metadata: {
@@ -684,7 +688,7 @@ export const resultReviewService = {
           userId: claim.claimant_user_id,
           title: "Opponent response overdue",
           body: "The opponent has not responded to your result claim within the response window. The result can now be reviewed under the no-response policy.",
-          actionUrl: resultActionUrl(room.id),
+          actionUrl: resultResponseActionUrl(room.id),
           notificationType: "match_result_response_overdue",
           matchRoomId: room.id,
           metadata: {

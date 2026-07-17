@@ -250,7 +250,7 @@ async function notifySettlementQueued(
       actorUserId: input.actorUserId,
       title: input.title,
       body: input.body,
-      actionUrl: `/profile#settlement-history`,
+      actionUrl: `/profile?sections=full#settlement-history`,
       notificationType: input.notificationType,
       matchRoomId: input.matchRoomId,
       metadata: {

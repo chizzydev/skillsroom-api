@@ -3670,13 +3670,27 @@ async function createTournamentNotification(
   },
   client: Queryable
 ) {
+  const tournamentUrl = `/tournaments/${input.tournamentId}`;
+  const actionUrl = input.notificationType === "tournament_match_ready" && input.matchRoomId
+    ? `/matches/${encodeURIComponent(input.matchRoomId)}#overview`
+    : input.notificationType === "tournament_registration" || input.notificationType === "tournament_check_in"
+      ? `${tournamentUrl}#registration`
+      : input.notificationType === "tournament_host_access_granted"
+        ? `${tournamentUrl}#host-controls`
+        : input.notificationType.includes("result")
+          ? `${tournamentUrl}#result-reviews`
+          : input.notificationType.includes("payout") || input.notificationType.includes("refund") || input.notificationType.includes("wallet")
+            ? `${tournamentUrl}#prizes`
+            : input.notificationType.includes("announcement")
+              ? `${tournamentUrl}#announcements`
+              : tournamentUrl;
   const notification = await communityQueries.createNotification(
     {
       userId: input.userId,
       actorUserId: input.actorUserId,
       title: input.title,
       body: input.body,
-      actionUrl: `/tournaments/${input.tournamentId}`,
+      actionUrl,
       notificationType: input.notificationType,
       matchRoomId: input.matchRoomId ?? undefined,
       metadata: {
