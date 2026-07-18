@@ -3,6 +3,7 @@ import { communityAnnouncementQueries } from "../db/queries/communityAnnouncemen
 import { communityLivestreamQueries } from "../db/queries/communityLivestreamQueries.js";
 import { appUserQueries } from "../db/queries/appUserQueries.js";
 import { communityClanQueries } from "../db/queries/communityClanQueries.js";
+import { organizerQueries, type OrganizerBrand } from "../db/queries/organizerQueries.js";
 import { communityQueries } from "../db/queries/communityQueries.js";
 import { communityReferralService } from "./communityReferralService.js";
 import { gameQueries } from "../db/queries/gameQueries.js";
@@ -273,6 +274,33 @@ function announcementCta(label: string | undefined, url: string | undefined) {
   const ctaLabel = label?.trim();
   const ctaUrl = url?.trim();
   return ctaLabel && ctaUrl ? { ctaLabel, ctaUrl } : { ctaLabel: undefined, ctaUrl: undefined };
+}
+
+async function buildOrganizerSpace(brand: OrganizerBrand) {
+  const [record, events, members] = await Promise.all([
+    organizerQueries.recordForOrganizer(brand),
+    organizerQueries.eventsForOrganizer(brand),
+    organizerQueries.membersForOrganizer(brand)
+  ]);
+  const tournamentIds = events.map((event) => event.tournament_id);
+  const [livestreams, announcements, highlights] = await Promise.all([
+    organizerQueries.livestreamsForTournaments(tournamentIds),
+    organizerQueries.announcementsForTournaments(tournamentIds),
+    organizerQueries.highlightsForTournaments(tournamentIds)
+  ]);
+
+  return {
+    organizer: {
+      ...brand,
+      share_path: `/community/organizers/${encodeURIComponent(brand.slug)}`
+    },
+    record,
+    events,
+    members,
+    livestreams,
+    announcements,
+    highlights
+  };
 }
 
 function metadataString(metadata: JsonRecord | undefined, key: string) {
@@ -1465,6 +1493,16 @@ export const communityService = {
       tournament_history: history,
       share_path: `/community/clans/${encodeURIComponent(clan.slug)}`
     };
+  },
+
+  organizerSpace: async (organizerIdOrSlug: string) => {
+    const clan = await organizerQueries.findClanBrand(organizerIdOrSlug);
+    if (clan) return buildOrganizerSpace(clan);
+
+    const host = await organizerQueries.findHostBrand(organizerIdOrSlug);
+    if (host) return buildOrganizerSpace(host);
+
+    throw new AppError("Organizer space was not found.", 404, "ORGANIZER_SPACE_NOT_FOUND");
   },
 
   tournamentWinnerPage: async (tournamentId: string) => {

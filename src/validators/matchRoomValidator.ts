@@ -11,6 +11,35 @@ export const createMatchRoomSchema = z.object({
   open_on_create: z.coerce.boolean().default(false)
 });
 
+export const challengeSkillLevelSchema = z.enum(["beginner", "casual", "competitive", "expert", "any"]);
+export const challengeVisibilitySchema = z.enum(["public", "private"]);
+
+export const createMatchChallengeSchema = z.object({
+  game_slug: z.string().trim().min(2).max(80),
+  ruleset_slug: z.string().trim().min(2).max(120),
+  entry_amount_minor: z.coerce.number().int().min(0).max(10_000_000),
+  commission_bps: z.coerce.number().int().min(0).max(3000).default(1000),
+  title: z.string().trim().min(2).max(120).optional(),
+  visibility: challengeVisibilitySchema.default("public"),
+  platform: z.string().trim().min(2).max(40),
+  region: z.string().trim().min(2).max(80),
+  skill_level: challengeSkillLevelSchema.default("any"),
+  expires_at: z.string().datetime().optional()
+});
+
+export const listMatchChallengesQuerySchema = z.object({
+  game_slug: z.string().trim().min(2).max(80).optional(),
+  platform: z.string().trim().min(2).max(40).optional(),
+  region: z.string().trim().min(2).max(80).optional(),
+  skill_level: challengeSkillLevelSchema.optional(),
+  visibility: challengeVisibilitySchema.optional(),
+  limit: z.coerce.number().int().min(1).max(50).default(24)
+});
+
+export const matchChallengeParamsSchema = z.object({
+  challengeId: z.string().uuid()
+});
+
 export const transitionMatchRoomSchema = z.object({
   to_status: z.enum([
     "draft",

@@ -891,6 +891,15 @@ export const communityController = {
     sendCachedOk(req, res, await communityService.clanDetail(requiredParam(req.params.clanIdOrSlug, "clanIdOrSlug")), "public-medium");
   },
 
+  organizerSpace: async (req: Request, res: Response) => {
+    sendCachedOk(
+      req,
+      res,
+      await communityService.organizerSpace(requiredParam(req.params.organizerIdOrSlug, "organizerIdOrSlug")),
+      "public-medium"
+    );
+  },
+
   tournamentWinnerPage: async (req: Request, res: Response) => {
     const winnerPage = await communityService.tournamentWinnerPage(requiredParam(req.params.tournamentId, "tournamentId"));
     sendCachedOk(req, res, winnerPage, "public-medium");

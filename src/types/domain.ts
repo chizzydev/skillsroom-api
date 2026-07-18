@@ -14,6 +14,10 @@ export type MatchRoomStatus =
   | "refunded"
   | "voided";
 
+export type MatchChallengeVisibility = "public" | "private";
+export type MatchChallengeStatus = "open" | "accepted" | "cancelled" | "expired";
+export type MatchChallengeSkillLevel = "beginner" | "casual" | "competitive" | "expert" | "any";
+
 export type LedgerEntryType =
   | "manual_funding_approved"
   | "settlement_reserved"
@@ -359,6 +363,25 @@ export type MatchRoom = {
   created_at: string;
   updated_at: string;
   participant_count?: number;
+};
+
+export type MatchChallenge = {
+  id: string;
+  match_room_id: string;
+  creator_user_id: string;
+  visibility: MatchChallengeVisibility;
+  status: MatchChallengeStatus;
+  platform: string;
+  region: string;
+  skill_level: MatchChallengeSkillLevel;
+  creator_trust_score: number;
+  accepted_by_user_id: string | null;
+  accepted_at: string | null;
+  expires_at: string | null;
+  cancelled_at: string | null;
+  metadata: JsonRecord;
+  created_at: string;
+  updated_at: string;
 };
 
 export type MatchParticipant = {

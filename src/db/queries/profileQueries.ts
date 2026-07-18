@@ -27,6 +27,8 @@ export type PlayerTrustSummary = {
   primary_game_external_uid: string | null;
   primary_game_status: UserGameAccount["status"] | null;
   open_risk_flags: number;
+  funding_reliability: number | null;
+  evidence_quality: number | null;
 };
 
 export type UpsertPlayerProfileInput = {
@@ -375,7 +377,9 @@ export const profileQueries = {
          ga.handle AS primary_game_handle,
          ga.external_uid AS primary_game_external_uid,
          ga.status AS primary_game_status,
-         COALESCE(risk.open_risk_flags, 0)::integer AS open_risk_flags
+         COALESCE(risk.open_risk_flags, 0)::integer AS open_risk_flags,
+         funding.reliability AS funding_reliability,
+         evidence.quality AS evidence_quality
        FROM app_users u
        LEFT JOIN player_profiles p ON p.user_id = u.id
        LEFT JOIN LATERAL (
@@ -393,6 +397,26 @@ export const profileQueries = {
          WHERE user_id = u.id
            AND status IN ('open', 'reviewing')
        ) risk ON TRUE
+       LEFT JOIN LATERAL (
+         SELECT
+           CASE
+             WHEN COUNT(*) FILTER (WHERE status IN ('approved', 'rejected')) > 0
+               THEN ROUND((COUNT(*) FILTER (WHERE status = 'approved')::numeric / COUNT(*) FILTER (WHERE status IN ('approved', 'rejected'))::numeric) * 100)::int
+             ELSE NULL
+           END AS reliability
+         FROM manual_funding_submissions
+         WHERE user_id = u.id
+       ) funding ON TRUE
+       LEFT JOIN LATERAL (
+         SELECT
+           CASE
+             WHEN COUNT(*) > 0
+               THEN ROUND((COUNT(*) FILTER (WHERE evidence_type IN ('screenshot', 'video', 'link') AND uri IS NOT NULL)::numeric / COUNT(*)::numeric) * 100)::int
+             ELSE NULL
+           END AS quality
+         FROM match_evidence_items
+         WHERE submitted_by_user_id = u.id
+       ) evidence ON TRUE
        WHERE u.id = $1`,
       [userId]
     );

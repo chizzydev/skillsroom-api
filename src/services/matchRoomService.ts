@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { dbPool } from "../config/db.js";
 import type { Queryable } from "../db/dbTypes.js";
 import { appUserQueries } from "../db/queries/appUserQueries.js";
+import { challengeQueries } from "../db/queries/challengeQueries.js";
 import { gameQueries } from "../db/queries/gameQueries.js";
 import {
   matchRoomQueries,
@@ -9,7 +10,7 @@ import {
 } from "../db/queries/matchRoomQueries.js";
 import { profileQueries } from "../db/queries/profileQueries.js";
 import type { AuthenticatedUser } from "../types/auth.js";
-import type { JsonRecord, MatchParticipant, MatchRoom, MatchRoomStatus } from "../types/domain.js";
+import type { JsonRecord, MatchChallengeSkillLevel, MatchChallengeVisibility, MatchParticipant, MatchRoom, MatchRoomStatus } from "../types/domain.js";
 import { AppError } from "../utils/AppError.js";
 import { isProfileComplete } from "../utils/identity.js";
 import { communityReferralService } from "./communityReferralService.js";
@@ -31,6 +32,20 @@ type CreateRoomInput = {
   metadata?: JsonRecord;
   expiresAt?: Date;
   openOnCreate?: boolean;
+};
+
+type CreateChallengeInput = {
+  gameSlug: string;
+  rulesetSlug: string;
+  actor: AuthenticatedUser;
+  entryAmountMinor: number;
+  commissionBps: number;
+  title?: string;
+  visibility: MatchChallengeVisibility;
+  platform: string;
+  region: string;
+  skillLevel: MatchChallengeSkillLevel;
+  expiresAt?: Date;
 };
 
 type TransitionInput = {
@@ -79,11 +94,51 @@ function metadataString(metadata: JsonRecord, key: string) {
   return typeof value === "string" && value.length ? value : null;
 }
 
+function creatorTrustScore(profile: Awaited<ReturnType<typeof profileQueries.findTrustSummaryByUserId>>) {
+  if (!profile) return 1000;
+  const score =
+    profile.reputation_score +
+    profile.completed_matches * 3 +
+    profile.wins * 2 -
+    profile.losses -
+    profile.disputes_lost * 60 -
+    profile.no_shows * 40 -
+    profile.open_risk_flags * 80;
+
+  return Math.max(0, Math.round(score));
+}
+
 export const matchRoomService = {
   listLobby: async (status: MatchRoomStatus | undefined, actor: AuthenticatedUser) => matchRoomQueries.listLobby(status, actor.id),
 
   listLobbySummary: async (status: MatchRoomStatus | undefined, actor: AuthenticatedUser) =>
     matchRoomQueries.listLobbySummary(status, actor.id),
+
+  listChallenges: async (
+    input: {
+      gameSlug?: string;
+      platform?: string;
+      region?: string;
+      skillLevel?: MatchChallengeSkillLevel;
+      visibility?: MatchChallengeVisibility;
+      limit?: number;
+    },
+    actor: AuthenticatedUser
+  ) => {
+    await challengeQueries.markExpiredOpenChallenges();
+    return {
+      challenges: await challengeQueries.listMarketplace({
+        actorUserId: actor.id,
+        gameSlug: input.gameSlug,
+        platform: input.platform,
+        region: input.region,
+        skillLevel: input.skillLevel,
+        visibility: input.visibility,
+        limit: input.limit,
+        status: "open"
+      })
+    };
+  },
 
   listLobbySummaryPage: async (
     input: { status?: MatchRoomStatus; cursor?: string; limit?: number },
@@ -191,6 +246,230 @@ export const matchRoomService = {
       });
 
       return responseRoom;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  },
+
+  createChallenge: async (input: CreateChallengeInput) => {
+    const client = await dbPool.connect();
+    try {
+      await client.query("BEGIN");
+      await appUserQueries.upsert(
+        {
+          id: input.actor.id,
+          email: input.actor.email,
+          role: input.actor.role,
+          status: input.actor.status
+        },
+        client
+      );
+      await assertProfileReady(input.actor.id, client);
+
+      const game = await gameQueries.findBySlug(input.gameSlug, client);
+      if (!game || game.status !== "active") {
+        throw new AppError("Game is not available.", 404, "GAME_NOT_AVAILABLE");
+      }
+
+      const ruleset = await gameQueries.findRulesetBySlug(game.id, input.rulesetSlug, client);
+      if (!ruleset || ruleset.status !== "active") {
+        throw new AppError("Ruleset is not available.", 404, "RULESET_NOT_AVAILABLE");
+      }
+
+      const profile = await profileQueries.findTrustSummaryByUserId(input.actor.id, client);
+      const room = await matchRoomQueries.create(
+        {
+          roomCode: generateRoomCode(),
+          gameId: game.id,
+          rulesetId: ruleset.id,
+          createdByUserId: input.actor.id,
+          entryAmountMinor: input.entryAmountMinor,
+          commissionBps: input.commissionBps,
+          title: input.title,
+          metadata: {
+            product_surface: "challenge_marketplace",
+            challenge_visibility: input.visibility,
+            challenge_platform: input.platform,
+            challenge_region: input.region,
+            challenge_skill_level: input.skillLevel
+          },
+          expiresAt: input.expiresAt
+        },
+        client
+      );
+
+      await matchRoomQueries.createParticipant(
+        {
+          matchRoomId: room.id,
+          userId: input.actor.id,
+          slot: "player_a",
+          metadata: { creator: true, source: "challenge_marketplace" }
+        },
+        client
+      );
+
+      await matchRoomQueries.createStateEvent(
+        {
+          matchRoomId: room.id,
+          fromStatus: null,
+          toStatus: "draft",
+          actorUserId: input.actor.id,
+          reason: "challenge_created",
+          metadata: { game_slug: input.gameSlug, ruleset_slug: input.rulesetSlug }
+        },
+        client
+      );
+
+      const openedRoom = await matchRoomQueries.updateStatus(room.id, "open", client);
+      const challenge = await challengeQueries.create(
+        {
+          matchRoomId: room.id,
+          creatorUserId: input.actor.id,
+          visibility: input.visibility,
+          platform: input.platform,
+          region: input.region,
+          skillLevel: input.skillLevel,
+          creatorTrustScore: creatorTrustScore(profile),
+          expiresAt: input.expiresAt ?? null
+        },
+        client
+      );
+
+      await matchRoomQueries.createStateEvent(
+        {
+          matchRoomId: room.id,
+          fromStatus: "draft",
+          toStatus: "open",
+          actorUserId: input.actor.id,
+          reason: "challenge_opened",
+          metadata: { challenge_id: challenge.id, room_code: room.room_code }
+        },
+        client
+      );
+
+      await realtimeEventService.emitForUsers(
+        {
+          userIds: [input.actor.id],
+          eventType: "match.challenge.created",
+          entityType: "match_challenge",
+          entityId: challenge.id,
+          actorUserId: input.actor.id,
+          payload: { room_code: room.room_code, status: openedRoom.status, visibility: challenge.visibility }
+        },
+        client
+      );
+
+      await client.query("COMMIT");
+      void communityReferralService.refreshRewardStatusForUser(input.actor.id).catch(() => undefined);
+      await securityEventService.record({
+        event: "match_challenge.created",
+        actor: input.actor,
+        message: "Challenge created.",
+        metadata: { match_room_id: room.id, challenge_id: challenge.id, room_code: room.room_code }
+      });
+
+      return { room: openedRoom, challenge };
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  },
+
+  acceptChallenge: async (challengeId: string, actor: AuthenticatedUser) => {
+    const client = await dbPool.connect();
+    try {
+      await client.query("BEGIN");
+      await appUserQueries.upsert(
+        {
+          id: actor.id,
+          email: actor.email,
+          role: actor.role,
+          status: actor.status
+        },
+        client
+      );
+      await assertProfileReady(actor.id, client);
+
+      const challenge = await challengeQueries.findByIdForUpdate(challengeId, client);
+      if (!challenge) throw new AppError("Challenge was not found.", 404, "CHALLENGE_NOT_FOUND");
+      if (challenge.creator_user_id === actor.id) {
+        throw new AppError("You cannot accept your own challenge.", 409, "CHALLENGE_CREATOR_CANNOT_ACCEPT");
+      }
+      if (challenge.status !== "open") {
+        throw new AppError("This challenge is no longer open.", 409, "CHALLENGE_NOT_OPEN");
+      }
+      if (challenge.expires_at && new Date(challenge.expires_at).getTime() <= Date.now()) {
+        throw new AppError("This challenge has expired.", 409, "CHALLENGE_EXPIRED");
+      }
+
+      const room = await matchRoomQueries.findByIdForUpdate(challenge.match_room_id, client);
+      if (!room) throw new AppError("Challenge room was not found.", 404, "MATCH_ROOM_NOT_FOUND");
+      if (room.status !== "open") {
+        throw new AppError("This challenge is no longer open.", 409, "CHALLENGE_NOT_OPEN");
+      }
+
+      const existing = await matchRoomQueries.findParticipant(room.id, actor.id, client);
+      if (existing?.participant_status === "joined") {
+        await challengeQueries.markAccepted(challenge.id, actor.id, client);
+        await client.query("COMMIT");
+        return { room, participant: existing, challenge };
+      }
+
+      const joinedCount = await matchRoomQueries.countJoinedParticipants(room.id, client);
+      if (joinedCount >= room.max_participants) {
+        throw new AppError("This challenge is already full.", 409, "CHALLENGE_FULL");
+      }
+
+      const participant = await matchRoomQueries.createParticipant(
+        {
+          matchRoomId: room.id,
+          userId: actor.id,
+          slot: "player_b",
+          metadata: { accepted_challenge: true, challenge_id: challenge.id }
+        },
+        client
+      );
+      const updatedRoom = await matchRoomQueries.updateStatus(room.id, "awaiting_funding", client);
+      const acceptedChallenge = await challengeQueries.markAccepted(challenge.id, actor.id, client);
+
+      await matchRoomQueries.createStateEvent(
+        {
+          matchRoomId: room.id,
+          fromStatus: room.status,
+          toStatus: "awaiting_funding",
+          actorUserId: actor.id,
+          reason: "challenge_accepted",
+          metadata: { participant_id: participant.id, challenge_id: challenge.id }
+        },
+        client
+      );
+      await realtimeEventService.emitMatchRoomEvent(
+        room.id,
+        {
+          eventType: "match.challenge.accepted",
+          entityType: "match_challenge",
+          entityId: challenge.id,
+          actorUserId: actor.id,
+          payload: { room_code: room.room_code, participant_id: participant.id, status: updatedRoom.status }
+        },
+        client
+      );
+
+      await client.query("COMMIT");
+      void communityReferralService.refreshRewardStatusForUser(actor.id).catch(() => undefined);
+      await securityEventService.record({
+        event: "match_challenge.accepted",
+        actor,
+        message: "Challenge accepted.",
+        metadata: { match_room_id: room.id, challenge_id: challenge.id, room_code: room.room_code }
+      });
+
+      return { room: updatedRoom, participant, challenge: acceptedChallenge };
     } catch (error) {
       await client.query("ROLLBACK");
       throw error;

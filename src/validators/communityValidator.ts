@@ -470,6 +470,10 @@ export const clanParamsSchema = z.object({
   clanIdOrSlug: z.string().trim().min(2).max(120).regex(/^[A-Za-z0-9-]+$/)
 });
 
+export const organizerParamsSchema = z.object({
+  organizerIdOrSlug: z.string().trim().min(2).max(120).regex(/^[A-Za-z0-9-]+$/)
+});
+
 const clanImageUrlSchema = z.string().trim().url().max(500).optional();
 
 export const upsertClanSchema = z.object({

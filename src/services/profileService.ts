@@ -61,6 +61,108 @@ async function ensureAppUser(actor: AuthenticatedUser) {
   });
 }
 
+type TrustBadgeTone = "strong" | "good" | "watch" | "new";
+
+type TrustBadge = {
+  key: string;
+  label: string;
+  value: string;
+  tone: TrustBadgeTone;
+  public_note: string;
+};
+
+function percentage(value: number | null | undefined) {
+  return typeof value === "number" && Number.isFinite(value) ? `${value}%` : "New";
+}
+
+function reliabilityTone(value: number | null | undefined): TrustBadgeTone {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "new";
+  if (value >= 95) return "strong";
+  if (value >= 80) return "good";
+  return "watch";
+}
+
+function lowRateTone(value: number): TrustBadgeTone {
+  if (value <= 2) return "strong";
+  if (value <= 10) return "good";
+  return "watch";
+}
+
+export function buildTrustBadges(input: {
+  profileComplete: boolean;
+  primaryGameStatus: string | null;
+  completedMatches: number;
+  disputeRate: number;
+  noShowRate: number;
+  fundingReliability: number | null;
+  evidenceQuality: number | null;
+  hasPrivateCaution: boolean;
+}): TrustBadge[] {
+  const badges: TrustBadge[] = [
+    {
+      key: "verified_profile",
+      label: "Verified profile",
+      value: input.profileComplete ? "Ready" : "Needs setup",
+      tone: input.profileComplete ? "strong" : "watch",
+      public_note: input.profileComplete ? "This player has finished the required player setup." : "This player still has profile steps to finish."
+    },
+    {
+      key: "verified_game_handle",
+      label: "Verified game handle",
+      value: input.primaryGameStatus === "verified" ? "Verified" : input.primaryGameStatus ? "Pending" : "Missing",
+      tone: input.primaryGameStatus === "verified" ? "strong" : input.primaryGameStatus ? "good" : "watch",
+      public_note: input.primaryGameStatus === "verified" ? "This player has a checked primary game handle." : "This player has not completed game handle verification yet."
+    },
+    {
+      key: "completed_matches",
+      label: "Completed matches",
+      value: input.completedMatches.toString(),
+      tone: input.completedMatches >= 20 ? "strong" : input.completedMatches >= 5 ? "good" : "new",
+      public_note: input.completedMatches > 0 ? "This is the player's settled match history." : "This player is still building match history."
+    },
+    {
+      key: "dispute_rate",
+      label: "Dispute rate",
+      value: `${input.disputeRate}%`,
+      tone: lowRateTone(input.disputeRate),
+      public_note: "Lower is better. This reflects disputes lost against completed matches."
+    },
+    {
+      key: "no_show_rate",
+      label: "No-show rate",
+      value: `${input.noShowRate}%`,
+      tone: lowRateTone(input.noShowRate),
+      public_note: "Lower is better. This reflects missed matches against completed matches."
+    },
+    {
+      key: "funding_reliability",
+      label: "Payment reliability",
+      value: percentage(input.fundingReliability),
+      tone: reliabilityTone(input.fundingReliability),
+      public_note: typeof input.fundingReliability === "number" ? "This reflects checked payment proof history." : "This player does not have enough checked payment history yet."
+    },
+    {
+      key: "evidence_quality",
+      label: "Proof quality",
+      value: percentage(input.evidenceQuality),
+      tone: reliabilityTone(input.evidenceQuality),
+      public_note: typeof input.evidenceQuality === "number" ? "This reflects useful proof attached to past result submissions." : "This player does not have enough proof history yet."
+    }
+  ];
+
+  if (input.hasPrivateCaution) {
+    badges.push({
+      key: "extra_review",
+      label: "Extra review",
+      value: "Active",
+      tone: "watch",
+      public_note: "Skillsroom may review this player's activity more closely. Private admin details stay hidden."
+    });
+  }
+
+  return badges;
+}
+
 export const profileService = {
   getMe: async (actor: AuthenticatedUser) => {
     await ensureAppUser(actor);
@@ -431,6 +533,9 @@ export const profileService = {
     const isSelf = actor.id === userId;
     const isOperator = ["support", "moderator", "admin", "owner"].includes(actor.role);
     const canSeePrivateIdentity = isSelf || isOperator || summary.visibility !== "private";
+    const disputeRate = summary.completed_matches > 0 ? Math.round((summary.disputes_lost / summary.completed_matches) * 100) : 0;
+    const noShowRate = summary.completed_matches > 0 ? Math.round((summary.no_shows / summary.completed_matches) * 100) : 0;
+    const hasPrivateCaution = summary.open_risk_flags > 0 || summary.moderation_status !== "clear";
 
     return {
       user_id: summary.user_id,
@@ -443,16 +548,31 @@ export const profileService = {
       disputes_opened: summary.disputes_opened,
       disputes_lost: summary.disputes_lost,
       no_shows: summary.no_shows,
+      dispute_rate: disputeRate,
+      no_show_rate: noShowRate,
+      funding_reliability: summary.funding_reliability,
+      evidence_quality: summary.evidence_quality,
       profile_complete: Boolean(summary.profile_completed_at),
       primary_game_handle: canSeePrivateIdentity ? summary.primary_game_handle : null,
       primary_game_external_uid: canSeePrivateIdentity ? summary.primary_game_external_uid : null,
       primary_game_status: canSeePrivateIdentity ? summary.primary_game_status : null,
       moderation_status: isOperator || isSelf ? summary.moderation_status : summary.moderation_status === "clear" ? "clear" : "under_review",
+      public_trust_note: hasPrivateCaution ? "Extra review may apply. Private admin details stay hidden." : "No extra review signal.",
       open_risk_flags: isOperator ? summary.open_risk_flags : undefined,
+      trust_badges: buildTrustBadges({
+        profileComplete: Boolean(summary.profile_completed_at),
+        primaryGameStatus: canSeePrivateIdentity ? summary.primary_game_status : null,
+        completedMatches: summary.completed_matches,
+        disputeRate,
+        noShowRate,
+        fundingReliability: summary.funding_reliability,
+        evidenceQuality: summary.evidence_quality,
+        hasPrivateCaution
+      }),
       trust_level:
         summary.moderation_status === "banned" || summary.moderation_status === "suspended"
           ? "blocked"
-          : summary.open_risk_flags > 0 || summary.moderation_status !== "clear"
+          : hasPrivateCaution
             ? "review"
             : summary.profile_completed_at && summary.primary_game_handle
               ? "ready"

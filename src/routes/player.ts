@@ -6,3 +6,4 @@ import { asyncHandler } from "../utils/asyncHandler.js";
 export const playerRouter = Router();
 
 playerRouter.get("/home-summary", requireAuth, asyncHandler(playerController.homeSummary));
+playerRouter.get("/engagement", requireAuth, asyncHandler(playerController.engagement));

@@ -192,6 +192,178 @@ export const matchRoomQueries = {
     return result.rows;
   },
 
+  listOpenPlayablePreviews: async (
+    actorUserId: string,
+    limit = 4,
+    db: Queryable = dbPool
+  ): Promise<MatchRoomListRow[]> => {
+    const result = await db.query<MatchRoomListRow>(
+      `SELECT
+         mr.id,
+         mr.game_id,
+         mr.ruleset_id,
+         mr.room_code,
+         mr.status,
+         mr.currency,
+         mr.entry_amount_minor,
+         mr.commission_bps,
+         mr.max_participants,
+         mr.title,
+         mr.created_by_user_id,
+         mr.created_at,
+         mr.updated_at,
+         mr.expires_at,
+         g.slug AS game_slug,
+         g.name AS game_name,
+         r.slug AS ruleset_slug,
+         r.title AS ruleset_title,
+         COUNT(joined_participants.id)::int AS participant_count
+       FROM match_rooms mr
+       LEFT JOIN games g ON g.id = mr.game_id
+       LEFT JOIN match_rulesets r ON r.id = mr.ruleset_id
+       LEFT JOIN match_participants joined_participants
+         ON joined_participants.match_room_id = mr.id
+        AND joined_participants.participant_status = 'joined'
+       WHERE mr.status = 'open'
+         AND mr.created_by_user_id <> $1
+         AND NOT EXISTS (
+           SELECT 1
+           FROM match_participants own_participant
+           WHERE own_participant.match_room_id = mr.id
+             AND own_participant.user_id = $1
+             AND own_participant.participant_status = 'joined'
+         )
+       GROUP BY mr.id, g.slug, g.name, r.slug, r.title
+       HAVING COUNT(joined_participants.id) < mr.max_participants
+       ORDER BY mr.created_at DESC
+       LIMIT $2`,
+      [actorUserId, Math.min(Math.max(limit, 1), 12)]
+    );
+
+    return result.rows;
+  },
+
+  listUserActionPreviews: async (
+    actorUserId: string,
+    limit = 6,
+    db: Queryable = dbPool
+  ): Promise<MatchRoomListRow[]> => {
+    const result = await db.query<MatchRoomListRow>(
+      `SELECT
+         mr.id,
+         mr.game_id,
+         mr.ruleset_id,
+         mr.room_code,
+         mr.status,
+         mr.currency,
+         mr.entry_amount_minor,
+         mr.commission_bps,
+         mr.max_participants,
+         mr.title,
+         mr.created_by_user_id,
+         mr.created_at,
+         mr.updated_at,
+         mr.expires_at,
+         g.slug AS game_slug,
+         g.name AS game_name,
+         r.slug AS ruleset_slug,
+         r.title AS ruleset_title,
+         COUNT(joined_participants.id)::int AS participant_count
+       FROM match_rooms mr
+       LEFT JOIN games g ON g.id = mr.game_id
+       LEFT JOIN match_rulesets r ON r.id = mr.ruleset_id
+       LEFT JOIN match_participants joined_participants
+         ON joined_participants.match_room_id = mr.id
+        AND joined_participants.participant_status = 'joined'
+       WHERE (
+         mr.created_by_user_id = $1
+         OR EXISTS (
+           SELECT 1
+           FROM match_participants own_participant
+           WHERE own_participant.match_room_id = mr.id
+             AND own_participant.user_id = $1
+             AND own_participant.participant_status = 'joined'
+         )
+       )
+       AND mr.status = ANY($2::match_room_status[])
+       GROUP BY mr.id, g.slug, g.name, r.slug, r.title
+       ORDER BY
+         CASE mr.status
+           WHEN 'awaiting_funding' THEN 1
+           WHEN 'funding_review' THEN 2
+           WHEN 'funded' THEN 3
+           WHEN 'active' THEN 4
+           WHEN 'awaiting_results' THEN 5
+           WHEN 'under_review' THEN 6
+           WHEN 'disputed' THEN 7
+           WHEN 'settlement_pending' THEN 8
+           WHEN 'open' THEN 9
+           ELSE 10
+         END ASC,
+         mr.updated_at DESC
+       LIMIT $3`,
+      [
+        actorUserId,
+        ["open", "awaiting_funding", "funding_review", "funded", "active", "awaiting_results", "under_review", "disputed", "settlement_pending"],
+        Math.min(Math.max(limit, 1), 12)
+      ]
+    );
+
+    return result.rows;
+  },
+
+  listUserReviewPreviews: async (
+    actorUserId: string,
+    limit = 4,
+    db: Queryable = dbPool
+  ): Promise<MatchRoomListRow[]> => {
+    const result = await db.query<MatchRoomListRow>(
+      `SELECT
+         mr.id,
+         mr.game_id,
+         mr.ruleset_id,
+         mr.room_code,
+         mr.status,
+         mr.currency,
+         mr.entry_amount_minor,
+         mr.commission_bps,
+         mr.max_participants,
+         mr.title,
+         mr.created_by_user_id,
+         mr.created_at,
+         mr.updated_at,
+         mr.expires_at,
+         g.slug AS game_slug,
+         g.name AS game_name,
+         r.slug AS ruleset_slug,
+         r.title AS ruleset_title,
+         COUNT(joined_participants.id)::int AS participant_count
+       FROM match_rooms mr
+       LEFT JOIN games g ON g.id = mr.game_id
+       LEFT JOIN match_rulesets r ON r.id = mr.ruleset_id
+       LEFT JOIN match_participants joined_participants
+         ON joined_participants.match_room_id = mr.id
+        AND joined_participants.participant_status = 'joined'
+       WHERE mr.status IN ('under_review', 'disputed')
+         AND (
+           mr.created_by_user_id = $1
+           OR EXISTS (
+             SELECT 1
+             FROM match_participants own_participant
+             WHERE own_participant.match_room_id = mr.id
+               AND own_participant.user_id = $1
+               AND own_participant.participant_status = 'joined'
+           )
+         )
+       GROUP BY mr.id, g.slug, g.name, r.slug, r.title
+       ORDER BY mr.updated_at DESC
+       LIMIT $2`,
+      [actorUserId, Math.min(Math.max(limit, 1), 12)]
+    );
+
+    return result.rows;
+  },
+
   listLobby: async (
     status?: MatchRoomStatus,
     actorUserId?: string,

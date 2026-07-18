@@ -44,6 +44,20 @@ export const matchRoomController = {
     res.json(ok({ counts: await matchRoomService.lobbyStatusCounts(requireUser(req)) }));
   },
 
+  listChallenges: async (req: Request, res: Response) => {
+    res.json(ok(await matchRoomService.listChallenges(
+      {
+        gameSlug: req.query.game_slug as string | undefined,
+        platform: req.query.platform as string | undefined,
+        region: req.query.region as string | undefined,
+        skillLevel: req.query.skill_level as never,
+        visibility: req.query.visibility as never,
+        limit: req.query.limit as number | undefined
+      },
+      requireUser(req)
+    )));
+  },
+
   summary: async (req: Request, res: Response) => {
     const id = requiredParam(req.params.id, "id");
     if (req.query.view === "shell") {
@@ -67,6 +81,32 @@ export const matchRoomController = {
     });
 
     res.status(201).json(ok({ room }));
+  },
+
+  createChallenge: async (req: Request, res: Response) => {
+    const result = await matchRoomService.createChallenge({
+      gameSlug: req.body.game_slug as string,
+      rulesetSlug: req.body.ruleset_slug as string,
+      actor: requireUser(req),
+      entryAmountMinor: req.body.entry_amount_minor as number,
+      commissionBps: req.body.commission_bps as number,
+      title: req.body.title as string | undefined,
+      visibility: req.body.visibility,
+      platform: req.body.platform,
+      region: req.body.region,
+      skillLevel: req.body.skill_level,
+      expiresAt: req.body.expires_at ? new Date(req.body.expires_at as string) : undefined
+    });
+
+    res.status(201).json(ok(result));
+  },
+
+  acceptChallenge: async (req: Request, res: Response) => {
+    const result = await matchRoomService.acceptChallenge(
+      requiredParam(req.params.challengeId, "challengeId"),
+      requireUser(req)
+    );
+    res.status(201).json(ok(result));
   },
 
   open: async (req: Request, res: Response) => {

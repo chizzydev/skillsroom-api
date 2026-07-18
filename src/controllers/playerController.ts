@@ -14,5 +14,12 @@ function requireUser(req: Request) {
 export const playerController = {
   homeSummary: async (req: Request, res: Response) => {
     res.json(ok(await playerHomeService.summary(requireUser(req))));
+  },
+
+  engagement: async (req: Request, res: Response) => {
+    res.json(ok(await playerHomeService.engagement(requireUser(req), {
+      gameSlug: typeof req.query.game_slug === "string" ? req.query.game_slug : undefined,
+      city: typeof req.query.city === "string" ? req.query.city : undefined
+    })));
   }
 };

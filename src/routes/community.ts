@@ -70,6 +70,7 @@ import {
   chatPushSubscriptionSchema,
   mobilePushDeviceDisableSchema,
   mobilePushDeviceSchema,
+  organizerParamsSchema,
   blockedChatUserParamsSchema
 } from "../validators/communityValidator.js";
 
@@ -514,6 +515,11 @@ communityRouter.get(
   "/clans",
   validateRequest({ query: clanQuerySchema }),
   asyncHandler(communityController.clans)
+);
+communityRouter.get(
+  "/organizers/:organizerIdOrSlug",
+  validateRequest({ params: organizerParamsSchema }),
+  asyncHandler(communityController.organizerSpace)
 );
 communityRouter.get("/clans/mine", requireAuth, asyncHandler(communityController.myClan));
 communityRouter.put(

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createMatchRoomSchema, joinMatchRoomSchema, transitionMatchRoomSchema } from "./matchRoomValidator.js";
+import { createMatchChallengeSchema, createMatchRoomSchema, joinMatchRoomSchema, listMatchChallengesQuerySchema, transitionMatchRoomSchema } from "./matchRoomValidator.js";
 
 describe("matchRoomValidator", () => {
   it("accepts a valid closed-beta room request", () => {
@@ -53,5 +53,33 @@ describe("matchRoomValidator", () => {
     expect(joinMatchRoomSchema.parse({ room_code: "sr8k21" })).toEqual({
       room_code: "SR8K21"
     });
+  });
+
+  it("accepts a public challenge listing request", () => {
+    const parsed = createMatchChallengeSchema.parse({
+      game_slug: "ea-sports-fc-mobile",
+      ruleset_slug: "ea-sports-fc-mobile-head-to-head",
+      entry_amount_minor: 200000,
+      title: "Sunday evening challenge",
+      platform: "Mobile",
+      region: "Lagos",
+      skill_level: "competitive"
+    });
+
+    expect(parsed).toMatchObject({
+      visibility: "public",
+      platform: "Mobile",
+      region: "Lagos",
+      skill_level: "competitive"
+    });
+  });
+
+  it("keeps challenge filters bounded", () => {
+    expect(() =>
+      listMatchChallengesQuerySchema.parse({
+        skill_level: "legendary",
+        limit: 500
+      })
+    ).toThrow();
   });
 });

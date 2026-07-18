@@ -6,8 +6,11 @@ import { requireAuth } from "../middleware/requireAuth.js";
 import { requireRole } from "../middleware/requireRole.js";
 import { validateRequest } from "../middleware/validateRequest.js";
 import {
+  createMatchChallengeSchema,
   createMatchRoomSchema,
+  listMatchChallengesQuerySchema,
   matchRoomDetailQuerySchema,
+  matchChallengeParamsSchema,
   joinMatchRoomSchema,
   listMatchRoomsQuerySchema,
   matchRoomParamsSchema,
@@ -30,6 +33,27 @@ matchRoomsRouter.get(
   "/status-counts",
   requireAuth,
   asyncHandler(matchRoomController.statusCounts)
+);
+
+matchRoomsRouter.get(
+  "/challenges",
+  requireAuth,
+  validateRequest({ query: listMatchChallengesQuerySchema }),
+  asyncHandler(matchRoomController.listChallenges)
+);
+
+matchRoomsRouter.post(
+  "/challenges",
+  requireAuth,
+  validateRequest({ body: createMatchChallengeSchema }),
+  asyncHandler(matchRoomController.createChallenge)
+);
+
+matchRoomsRouter.post(
+  "/challenges/:challengeId/accept",
+  requireAuth,
+  validateRequest({ params: matchChallengeParamsSchema }),
+  asyncHandler(matchRoomController.acceptChallenge)
 );
 
 matchRoomsRouter.post(
