@@ -23,6 +23,7 @@ export const settlementQueries = {
       payoutMinor: number;
       reservedByUserId: string;
       notes?: string;
+      metadata?: Record<string, unknown>;
     },
     db: Queryable
   ): Promise<MatchSettlement> => {
@@ -38,9 +39,10 @@ export const settlementQueries = {
          commission_minor,
          payout_minor,
          reserved_by_user_id,
-         notes
+         notes,
+         metadata
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)
        RETURNING *`,
       [
         input.matchRoomId,
@@ -53,7 +55,8 @@ export const settlementQueries = {
         input.commissionMinor,
         input.payoutMinor,
         input.reservedByUserId,
-        input.notes ?? null
+        input.notes ?? null,
+        JSON.stringify(input.metadata ?? {})
       ]
     );
 
@@ -78,6 +81,7 @@ export const settlementQueries = {
       bankCode?: string | null;
       payoutNote?: string | null;
       instructionStatus: "ready" | "missing";
+      metadata?: Record<string, unknown>;
     },
     db: Queryable
   ): Promise<MatchPayout> => {
@@ -96,9 +100,10 @@ export const settlementQueries = {
          account_number_masked,
          bank_code,
          payout_note,
-         instruction_status
+         instruction_status,
+         metadata
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb)
        RETURNING *`,
       [
         input.settlementId,
@@ -114,7 +119,8 @@ export const settlementQueries = {
         input.accountNumberMasked ?? null,
         input.bankCode ?? null,
         input.payoutNote ?? null,
-        input.instructionStatus
+        input.instructionStatus,
+        JSON.stringify(input.metadata ?? {})
       ]
     );
 
@@ -248,6 +254,7 @@ export const settlementQueries = {
       bankCode?: string | null;
       payoutNote?: string | null;
       instructionStatus: "ready" | "missing";
+      metadata?: Record<string, unknown>;
     },
     db: Queryable
   ): Promise<MatchRefund> => {
@@ -296,6 +303,17 @@ export const settlementQueries = {
   findRefundForUpdate: async (refundId: string, db: Queryable): Promise<MatchRefund | null> => {
     const result = await db.query<MatchRefund>("SELECT * FROM match_refunds WHERE id = $1 FOR UPDATE", [refundId]);
     return result.rows[0] ?? null;
+  },
+
+  listRefundsForRoom: async (matchRoomId: string, db: Queryable = dbPool): Promise<MatchRefund[]> => {
+    const result = await db.query<MatchRefund>(
+      `SELECT *
+       FROM match_refunds
+       WHERE match_room_id = $1
+       ORDER BY created_at ASC`,
+      [matchRoomId]
+    );
+    return result.rows;
   },
 
   updateRefundStatus: async (

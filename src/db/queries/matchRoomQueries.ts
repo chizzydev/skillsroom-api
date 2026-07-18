@@ -62,7 +62,7 @@ export type MatchRoomListPage = {
 };
 
 export type MatchRoomShell = {
-  room: MatchRoom & { participant_count: number; game_slug: string | null; game_name: string | null; ruleset_slug: string | null; ruleset_title: string | null };
+  room: MatchRoom & { participant_count: number; game_slug: string | null; game_name: string | null; ruleset_slug: string | null; ruleset_title: string | null; ruleset_rules: Record<string, unknown> | null };
   participants: MatchParticipant[];
   tournament_match_check_ins: TournamentMatchCheckIn[];
   start_confirmations: MatchStartConfirmation[];
@@ -610,6 +610,7 @@ export const matchRoomQueries = {
          g.name AS game_name,
          r.slug AS ruleset_slug,
          r.title AS ruleset_title,
+         r.rules AS ruleset_rules,
          COUNT(mp.id)::int AS participant_count
        FROM match_rooms mr
        LEFT JOIN games g ON g.id = mr.game_id
@@ -618,7 +619,7 @@ export const matchRoomQueries = {
          ON mp.match_room_id = mr.id
         AND mp.participant_status = 'joined'
        WHERE mr.id = $1
-       GROUP BY mr.id, g.slug, g.name, r.slug, r.title`,
+       GROUP BY mr.id, g.slug, g.name, r.slug, r.title, r.rules`,
       [id]
     );
     const room = roomResult.rows[0];

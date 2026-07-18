@@ -3,6 +3,7 @@ import { pathToFileURL } from "node:url";
 import { dbPool } from "../config/db.js";
 import { env } from "../config/env.js";
 import { hashPassword } from "../services/passwordService.js";
+import { withRoomIssueRules } from "../services/roomIssueRules.js";
 import { logger } from "../utils/logger.js";
 
 type SeedGame = {
@@ -460,7 +461,7 @@ export async function seedCoreDomain() {
           game.ruleset.slug,
           game.ruleset.title,
           game.ruleset.summary,
-          JSON.stringify(game.ruleset.rules),
+          JSON.stringify(withRoomIssueRules(game.ruleset.rules)),
           JSON.stringify(game.ruleset.evidence)
         ]
       );

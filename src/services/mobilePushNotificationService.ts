@@ -35,6 +35,7 @@ function notificationData(item: MobilePushOutboxItem) {
     notification_type: item.notification_type,
     action_url: item.action_url,
     match_room_id: item.match_room_id,
+    metadata: item.notification_metadata ?? {},
     source: "skillsroom"
   };
 }
@@ -43,8 +44,8 @@ function messageFor(device: MobilePushDevice, item: MobilePushOutboxItem) {
   return {
     to: device.push_token,
     sound: "default",
-    title: "Skillsroom update",
-    body: "Open Skillsroom for the latest update.",
+    title: item.title ?? "Skillsroom update",
+    body: item.body ?? "Open Skillsroom for the latest update.",
     data: notificationData(item),
     priority: "high",
     channelId: "skillsroom-updates"

@@ -76,7 +76,13 @@ export type ResultClaimStatus =
   | "admin_rejected"
   | "withdrawn";
 export type ResultResponseType = "agree" | "dispute";
-export type ResultReviewDecision = "approve_claim" | "approve_no_response" | "reject_claim" | "mark_disputed" | "void_match";
+export type ResultReviewDecision =
+  | "approve_claim"
+  | "approve_no_response"
+  | "opponent_timeout_awarded"
+  | "reject_claim"
+  | "mark_disputed"
+  | "void_match";
 export type TournamentResultReviewDecision =
   | "confirm_score"
   | "mark_disputed"

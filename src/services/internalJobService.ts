@@ -304,6 +304,8 @@ export const internalJobService = {
         processed += 1;
       }
     }
-    return { processed };
+    const { resultReviewService } = await import("./resultReviewService.js");
+    const overdueSweep = await resultReviewService.sweepOverdueSubmittedClaims(Math.max(5, Math.min(limit, 25)));
+    return { processed, overdueClaimsMarked: overdueSweep.marked };
   }
 };

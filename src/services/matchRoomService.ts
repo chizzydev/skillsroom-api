@@ -857,19 +857,19 @@ export const matchRoomService = {
   },
 
   getTimeline: async (matchRoomId: string) => {
-    const room = await matchRoomQueries.findById(matchRoomId);
-    if (!room) {
+    const shell = await matchRoomQueries.findShellById(matchRoomId);
+    if (!shell) {
       throw new AppError("Match room was not found.", 404, "MATCH_ROOM_NOT_FOUND");
     }
 
-    const [events, participants, tournament_match_check_ins, start_confirmations, participantCount] = await Promise.all([
-      matchRoomQueries.listStateEvents(matchRoomId),
-      matchRoomQueries.listParticipants(matchRoomId),
-      matchRoomQueries.listTournamentMatchCheckIns(matchRoomId),
-      matchRoomQueries.listStartConfirmations(matchRoomId),
-      matchRoomQueries.countJoinedParticipants(matchRoomId)
-    ]);
-    return { room: { ...room, participant_count: participantCount }, participants, events, tournament_match_check_ins, start_confirmations };
+    const events = await matchRoomQueries.listStateEvents(matchRoomId);
+    return {
+      room: shell.room,
+      participants: shell.participants,
+      events,
+      tournament_match_check_ins: shell.tournament_match_check_ins,
+      start_confirmations: shell.start_confirmations
+    };
   },
 
   getSummary: async (matchRoomId: string) => {

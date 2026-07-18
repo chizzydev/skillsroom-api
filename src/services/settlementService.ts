@@ -44,6 +44,7 @@ type ReserveRefundsInput = {
   matchRoomId: string;
   actor: AuthenticatedUser;
   reason: string;
+  metadata?: Record<string, unknown>;
 };
 
 type CompleteRefundInput = {
@@ -270,6 +271,7 @@ async function reserveSettlementInTransaction(
     approvedClaim: MatchResultClaim;
     actorUserId: string;
     notes?: string;
+    metadata?: Record<string, unknown>;
   },
   client: Queryable
 ) {
@@ -304,7 +306,8 @@ async function reserveSettlementInTransaction(
       commissionMinor,
       payoutMinor,
       reservedByUserId: input.actorUserId,
-      notes: input.notes
+      notes: input.notes,
+      metadata: input.metadata
     },
     client
   );
@@ -547,6 +550,139 @@ async function reconcilePendingSettlements() {
   }
 }
 
+async function reserveRefundsInTransaction(
+  input: {
+    room: MatchRoom;
+    actorUserId: string;
+    reason: string;
+    metadata?: Record<string, unknown>;
+  },
+  client: Queryable
+) {
+  const existingRefunds = await settlementQueries.listRefundsForRoom(input.room.id, client);
+  if (existingRefunds.length) return existingRefunds;
+
+  const participants = approvedParticipants(await matchRoomQueries.listParticipants(input.room.id, client));
+  if (!participants.length) throw new AppError("No approved funding exists to refund.", 409, "NO_APPROVED_FUNDING");
+
+  const refunds = [];
+  for (const participant of participants) {
+    const refundSnapshot = await resolveInstructionSnapshot(participant, client);
+    const refund = await settlementQueries.createRefund(
+      {
+        matchRoomId: input.room.id,
+        participantId: participant.id,
+        userId: participant.user_id,
+        currency: input.room.currency,
+        amountMinor: input.room.entry_amount_minor,
+        reason: input.reason,
+        queuedByUserId: input.actorUserId,
+        recipientName: refundSnapshot.recipientName,
+        bankName: refundSnapshot.bankName,
+        accountNumber: refundSnapshot.accountNumber,
+        accountNumberMasked: refundSnapshot.accountNumberMasked,
+        bankCode: refundSnapshot.bankCode,
+        payoutNote: refundSnapshot.payoutNote,
+        instructionStatus: refundSnapshot.instructionStatus,
+        metadata: input.metadata
+      },
+      client
+    );
+    refunds.push(refund);
+  }
+
+  await ledgerService.appendBalancedTransaction(
+    [
+      {
+        matchRoomId: input.room.id,
+        participantId: null,
+        userId: null,
+        entryType: "refund_reserved",
+        direction: "debit",
+        accountType: "match_escrow",
+        currency: input.room.currency,
+        amountMinor: input.room.entry_amount_minor * refunds.length,
+        sourceType: "match_room",
+        sourceId: input.room.id,
+        createdByUserId: input.actorUserId
+      },
+      ...refunds.map((refund) => ({
+        matchRoomId: input.room.id,
+        participantId: refund.participant_id,
+        userId: refund.user_id,
+        entryType: "refund_reserved" as const,
+        direction: "credit" as const,
+        accountType: "refund_liability" as const,
+        currency: input.room.currency,
+        amountMinor: refund.amount_minor,
+        sourceType: "match_refund",
+        sourceId: refund.id,
+        createdByUserId: input.actorUserId
+      }))
+    ],
+    client
+  );
+  await realtimeEventService.emitMatchRoomEvent(
+    input.room.id,
+    {
+      eventType: "match.refunds.reserved",
+      entityType: "match_room",
+      entityId: input.room.id,
+      actorUserId: input.actorUserId,
+      payload: {
+        refund_count: refunds.length,
+        refund_minor_total: input.room.entry_amount_minor * refunds.length,
+        refund_basis: input.metadata?.refund_basis ?? null
+      }
+    },
+    client
+  );
+  for (const refund of refunds) {
+    await realtimeEventService.emitForOperators(
+      {
+        eventType: "admin.queue.refunds.changed",
+        entityType: "match_refund",
+        entityId: refund.id,
+        matchRoomId: input.room.id,
+        actorUserId: input.actorUserId,
+        payload: {
+          status: refund.status,
+          amount_minor: refund.amount_minor,
+          instruction_status: refund.instruction_status
+        }
+      },
+      client
+    );
+    await notifySettlementQueued(
+      {
+        userId: refund.user_id,
+        actorUserId: input.actorUserId,
+        matchRoomId: input.room.id,
+        roomCode: input.room.room_code,
+        roomTitle: input.room.title,
+        notificationType: "match_refund_queued",
+        title: "Refund queued",
+        body: refund.instruction_status === "ready" && input.metadata?.refund_basis === "match_voided_no_winner"
+          ? `${input.room.title || input.room.room_code}: entries are being returned after the match was closed without a winner.`
+          : refund.instruction_status === "ready"
+            ? `${input.room.title || input.room.room_code}: your refund has been queued for manual settlement.`
+          : `${input.room.title || input.room.room_code}: your refund is queued, but your payout instructions still need attention.`,
+        metadata: {
+          refund_id: refund.id,
+          amount_minor: refund.amount_minor,
+          currency: refund.currency,
+          reason: input.reason,
+          instruction_status: refund.instruction_status,
+          ...input.metadata
+        }
+      },
+      client
+    );
+  }
+
+  return refunds;
+}
+
 export const settlementService = {
   reserveSettlement: async (input: ReserveSettlementInput) => {
     const client = await dbPool.connect();
@@ -764,118 +900,15 @@ export const settlementService = {
         throw new AppError("This room can no longer be queued for refunds.", 409, "ROOM_NOT_REFUNDABLE");
       }
 
-      const participants = approvedParticipants(await matchRoomQueries.listParticipants(room.id, client));
-      if (!participants.length) throw new AppError("No approved funding exists to refund.", 409, "NO_APPROVED_FUNDING");
-
-      const refunds = [];
-      for (const participant of participants) {
-        const refundSnapshot = await resolveInstructionSnapshot(participant, client);
-        const refund = await settlementQueries.createRefund(
-          {
-            matchRoomId: room.id,
-            participantId: participant.id,
-            userId: participant.user_id,
-            currency: room.currency,
-            amountMinor: room.entry_amount_minor,
-            reason: input.reason,
-            queuedByUserId: input.actor.id,
-            recipientName: refundSnapshot.recipientName,
-            bankName: refundSnapshot.bankName,
-            accountNumber: refundSnapshot.accountNumber,
-            accountNumberMasked: refundSnapshot.accountNumberMasked,
-            bankCode: refundSnapshot.bankCode,
-            payoutNote: refundSnapshot.payoutNote,
-            instructionStatus: refundSnapshot.instructionStatus
-          },
-          client
-        );
-        refunds.push(refund);
-      }
-
-      await ledgerService.appendBalancedTransaction(
-        [
-          {
-            matchRoomId: room.id,
-            participantId: null,
-            userId: null,
-            entryType: "refund_reserved",
-            direction: "debit",
-            accountType: "match_escrow",
-            currency: room.currency,
-            amountMinor: room.entry_amount_minor * refunds.length,
-            sourceType: "match_room",
-            sourceId: room.id,
-            createdByUserId: input.actor.id
-          },
-          ...refunds.map((refund) => ({
-            matchRoomId: room.id,
-            participantId: refund.participant_id,
-            userId: refund.user_id,
-            entryType: "refund_reserved" as const,
-            direction: "credit" as const,
-            accountType: "refund_liability" as const,
-            currency: room.currency,
-            amountMinor: refund.amount_minor,
-            sourceType: "match_refund",
-            sourceId: refund.id,
-            createdByUserId: input.actor.id
-          }))
-        ],
-        client
-      );
-      await realtimeEventService.emitMatchRoomEvent(
-        room.id,
+      const refunds = await reserveRefundsInTransaction(
         {
-          eventType: "match.refunds.reserved",
-          entityType: "match_room",
-          entityId: room.id,
+          room,
           actorUserId: input.actor.id,
-          payload: {
-            refund_count: refunds.length,
-            refund_minor_total: room.entry_amount_minor * refunds.length
-          }
+          reason: input.reason,
+          metadata: input.metadata
         },
         client
       );
-      for (const refund of refunds) {
-        await realtimeEventService.emitForOperators(
-          {
-            eventType: "admin.queue.refunds.changed",
-            entityType: "match_refund",
-            entityId: refund.id,
-            matchRoomId: room.id,
-            actorUserId: input.actor.id,
-            payload: {
-              status: refund.status,
-              amount_minor: refund.amount_minor,
-              instruction_status: refund.instruction_status
-            }
-          },
-          client
-        );
-        await notifySettlementQueued(
-          {
-            userId: refund.user_id,
-            actorUserId: input.actor.id,
-            matchRoomId: room.id,
-            roomCode: room.room_code,
-            roomTitle: room.title,
-            notificationType: "match_refund_queued",
-            title: "Refund queued",
-            body: refund.instruction_status === "ready"
-              ? `${room.title || room.room_code}: your refund has been queued for manual settlement.`
-              : `${room.title || room.room_code}: your refund is queued, but your payout instructions still need attention.`,
-            metadata: {
-              refund_id: refund.id,
-              amount_minor: refund.amount_minor,
-              currency: refund.currency,
-              reason: input.reason,
-              instruction_status: refund.instruction_status
-            }
-          },
-          client
-        );
-      }
 
       await client.query("COMMIT");
       await securityEventService.record({
@@ -1157,7 +1190,7 @@ export const settlementService = {
   },
 
   autoReserveApprovedSettlement: async (
-    input: { matchRoomId: string; resultClaimId: string; actorUserId: string; notes?: string },
+    input: { matchRoomId: string; resultClaimId: string; actorUserId: string; notes?: string; metadata?: Record<string, unknown> },
     client: Queryable
   ) => {
     const room = await matchRoomQueries.findByIdForUpdate(input.matchRoomId, client);
@@ -1176,7 +1209,29 @@ export const settlementService = {
         room,
         approvedClaim: claim,
         actorUserId: input.actorUserId,
-        notes: input.notes
+        notes: input.notes,
+        metadata: input.metadata
+      },
+      client
+    );
+  },
+
+  autoReserveVoidRefunds: async (
+    input: { matchRoomId: string; actorUserId: string; reason: string; metadata?: Record<string, unknown> },
+    client: Queryable
+  ) => {
+    const room = await matchRoomQueries.findByIdForUpdate(input.matchRoomId, client);
+    if (!room) throw new AppError("Match room was not found.", 404, "MATCH_ROOM_NOT_FOUND");
+    if (["completed", "refunded"].includes(room.status)) {
+      throw new AppError("This room can no longer be queued for refunds.", 409, "ROOM_NOT_REFUNDABLE");
+    }
+
+    return reserveRefundsInTransaction(
+      {
+        room,
+        actorUserId: input.actorUserId,
+        reason: input.reason,
+        metadata: input.metadata
       },
       client
     );

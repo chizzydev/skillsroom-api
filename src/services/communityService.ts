@@ -1116,7 +1116,7 @@ export const communityService = {
       );
 
       const room = input.matchRoomId
-        ? await matchRoomQueries.findById(input.matchRoomId, client)
+        ? await matchRoomQueries.findByIdForUpdate(input.matchRoomId, client)
         : input.matchRoomCode
           ? await matchRoomQueries.findByCodeForUpdate(input.matchRoomCode, client)
           : null;
@@ -1124,11 +1124,22 @@ export const communityService = {
       if (room.created_by_user_id !== input.actor.id && !["moderator", "admin", "owner"].includes(input.actor.role)) {
         throw new AppError("Only the room creator or an operator can invite players.", 403, "ROOM_INVITE_FORBIDDEN");
       }
+      if (typeof room.metadata?.tournament_id === "string") {
+        throw new AppError("Tournament rooms use assigned players instead of direct invites.", 409, "TOURNAMENT_ROOM_INVITES_DISABLED");
+      }
+      if (room.status !== "open") {
+        throw new AppError("Open this room before inviting another player.", 409, "ROOM_INVITE_NOT_OPEN");
+      }
+      const joinedCount = await matchRoomQueries.countJoinedParticipants(room.id, client);
+      if (joinedCount >= room.max_participants) {
+        throw new AppError("This room already has all players.", 409, "MATCH_ROOM_FULL");
+      }
 
       let inviteeUserId = input.inviteeUserId;
+      let inviteeProfile: Awaited<ReturnType<typeof profileQueries.findProfileByUserId>> = null;
       if (!inviteeUserId && input.inviteeUsername) {
-        const profile = await profileQueries.findProfileByUsernameNormalized(normalizeUsername(input.inviteeUsername), client);
-        inviteeUserId = profile?.user_id;
+        inviteeProfile = await profileQueries.findProfileByUsernameNormalized(normalizeUsername(input.inviteeUsername), client);
+        inviteeUserId = inviteeProfile?.user_id;
       }
 
       if (!inviteeUserId) {
@@ -1140,8 +1151,14 @@ export const communityService = {
       if (inviteeUserId === input.actor.id) {
         throw new AppError("You cannot invite yourself to your own room.", 409, "SELF_INVITE_NOT_ALLOWED");
       }
+      const existingParticipant = await matchRoomQueries.findParticipant(room.id, inviteeUserId, client);
+      if (existingParticipant?.participant_status === "joined") {
+        throw new AppError("That player is already in this room.", 409, "INVITEE_ALREADY_JOINED");
+      }
+      inviteeProfile ??= await profileQueries.findProfileByUserId(inviteeUserId, client);
       const inviterProfile = await profileQueries.findProfileByUserId(input.actor.id, client);
       const inviterName = inviterProfile?.display_name || inviterProfile?.username || "A player";
+      const inviteeName = inviteeProfile?.display_name || inviteeProfile?.username || "the invited player";
       const entryAmount = `${room.currency} ${new Intl.NumberFormat("en-NG", { maximumFractionDigits: 0 }).format(room.entry_amount_minor / 100)}`;
 
       const invite = await communityQueries.createInvite(
@@ -1161,10 +1178,16 @@ export const communityService = {
           actorUserId: input.actor.id,
           title: "Room invite",
           body: input.message || `${inviterName} invited you to ${room.room_code}. Entry: ${entryAmount}.`,
-          actionUrl: "/notifications",
+          actionUrl: "/notifications#invites",
           notificationType: "room_invite",
           matchRoomId: room.id,
-          metadata: { invite_id: invite.id, room_code: room.room_code, entry_amount_minor: room.entry_amount_minor }
+          metadata: {
+            invite_id: invite.id,
+            room_code: room.room_code,
+            entry_amount_minor: room.entry_amount_minor,
+            inviter_username: inviterProfile?.username ?? null,
+            invitee_username: inviteeProfile?.username ?? null
+          }
         },
         client
       );
@@ -1208,7 +1231,7 @@ export const communityService = {
           eventType: "room_invite.created",
           visibility: "participants",
           title: "Room invite sent",
-          body: `A player was invited to room ${room.room_code}.`,
+          body: `${inviteeName} was invited to room ${room.room_code}.`,
           metadata: { invite_id: invite.id }
         },
         client
