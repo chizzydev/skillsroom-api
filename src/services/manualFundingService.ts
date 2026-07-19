@@ -20,6 +20,7 @@ import { ledgerService } from "./ledgerService.js";
 import { securityEventService } from "./securityEventService.js";
 import { assertManualCollectionAccount } from "./manualCollectionAccount.js";
 import { walletService } from "./walletService.js";
+import { entryFundingReservationDeltas } from "./walletAccounting.js";
 
 const operatorRoles = new Set(["support", "moderator", "admin", "owner"]);
 
@@ -308,31 +309,34 @@ export const manualFundingService = {
       if (account.status !== "active") {
         throw new AppError("Your wallet is not active right now.", 409, "WALLET_NOT_ACTIVE");
       }
-      if (account.available_balance_minor < room.entry_amount_minor) {
-        throw new AppError("Your Skillsroom Balance is not enough for this room entry.", 409, "WALLET_INSUFFICIENT_BALANCE", {
-          available_balance_minor: account.available_balance_minor,
-          required_amount_minor: room.entry_amount_minor
-        });
-      }
+      const reservation = entryFundingReservationDeltas(
+        {
+          availableBalanceMinor: account.available_balance_minor,
+          winningsBalanceMinor: account.winnings_balance_minor
+        },
+        room.entry_amount_minor
+      );
+      const fundingMetadata = {
+        participant_id: participant.id,
+        room_code: room.room_code,
+        funding_source: "skillsroom_balance",
+        funding_split_minor: {
+          available: reservation.split.availableMinor,
+          winnings: reservation.split.winningsMinor
+        }
+      };
 
       const transactionId = randomUUID();
       await walletService.appendWalletTransaction(
         {
           account,
-          deltas: [
-            { bucket: "available", direction: "debit", amountMinor: room.entry_amount_minor },
-            { bucket: "locked", direction: "credit", amountMinor: room.entry_amount_minor }
-          ],
+          deltas: reservation.deltas,
           entryType: "match_hold_created",
           sourceType: "match_room",
           sourceId: room.id,
           transactionId,
           createdByUserId: input.actor.id,
-          metadata: {
-            participant_id: participant.id,
-            room_code: room.room_code,
-            funding_source: "skillsroom_balance"
-          }
+          metadata: fundingMetadata
         },
         client
       );
@@ -347,11 +351,7 @@ export const manualFundingService = {
           sourceId: room.id,
           reason: "match_entry_funding",
           createdLedgerTransactionId: transactionId,
-          metadata: {
-            participant_id: participant.id,
-            room_code: room.room_code,
-            funding_source: "skillsroom_balance"
-          }
+          metadata: fundingMetadata
         },
         client
       );
@@ -371,7 +371,7 @@ export const manualFundingService = {
             sourceType: "wallet_hold",
             sourceId: hold.id,
             createdByUserId: input.actor.id,
-            metadata: { funding_source: "skillsroom_balance", wallet_hold_id: hold.id }
+            metadata: { ...fundingMetadata, wallet_hold_id: hold.id }
           },
           {
             matchRoomId: room.id,
@@ -385,7 +385,7 @@ export const manualFundingService = {
             sourceType: "wallet_hold",
             sourceId: hold.id,
             createdByUserId: input.actor.id,
-            metadata: { funding_source: "skillsroom_balance", wallet_hold_id: hold.id }
+            metadata: { ...fundingMetadata, wallet_hold_id: hold.id }
           }
         ],
         client

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { communityQueries } from "../db/queries/communityQueries.js";
+import { engagementQueries, type LadderPeriod, type LadderWindow } from "../db/queries/engagementQueries.js";
 import { internalJobQueries, type InternalJob } from "../db/queries/internalJobQueries.js";
 import { matchRoomQueries } from "../db/queries/matchRoomQueries.js";
 import { realtimeEventQueries, type RealtimeEventAudience } from "../db/queries/realtimeEventQueries.js";
@@ -19,7 +20,8 @@ export type InternalJobKind =
   | "notification.email_batch"
   | "community.feed_item.create"
   | "result_claim.response_reminder"
-  | "result_claim.response_due_check";
+  | "result_claim.response_due_check"
+  | "ladder.snapshot_refresh";
 
 type RealtimePayload = {
   eventType: string;
@@ -37,6 +39,8 @@ type RealtimeUsersPayload = RealtimePayload & {
 };
 
 const workerId = `${process.pid}:${randomUUID()}`;
+const LADDER_DAILY_CATCHUP_WINDOWS = 14;
+const LADDER_WEEKLY_CATCHUP_WINDOWS = 8;
 
 function payloadObject(value: unknown): JsonRecord {
   return value && typeof value === "object" && !Array.isArray(value) ? value as JsonRecord : {};
@@ -50,6 +54,19 @@ function payloadString(payload: JsonRecord, key: string) {
 function payloadStringArray(payload: JsonRecord, key: string) {
   const value = payload[key];
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string" && item.length > 0) : [];
+}
+
+function payloadLadderPeriod(payload: JsonRecord): LadderPeriod {
+  const value = payloadString(payload, "period");
+  if (value === "daily" || value === "weekly") return value;
+  throw new Error("Ladder snapshot job is missing a valid period.");
+}
+
+function payloadLadderWindow(payload: JsonRecord): LadderWindow {
+  const periodStart = payloadString(payload, "periodStart");
+  const periodEnd = payloadString(payload, "periodEnd");
+  if (!periodStart || !periodEnd) throw new Error("Ladder snapshot job is missing its period window.");
+  return { period_start: periodStart, period_end: periodEnd };
 }
 
 function payloadEmailNotifications(payload: JsonRecord) {
@@ -201,6 +218,14 @@ async function handleResultClaimResponseReminder(payload: JsonRecord) {
   await resultReviewService.sendSubmittedClaimResponseReminder(resultClaimId);
 }
 
+async function handleLadderSnapshotRefresh(payload: JsonRecord) {
+  const { ladderService } = await import("./ladderService.js");
+  await ladderService.refreshClosedWindowScopes({
+    period: payloadLadderPeriod(payload),
+    window: payloadLadderWindow(payload)
+  });
+}
+
 async function handleJob(job: InternalJob) {
   switch (job.kind as InternalJobKind) {
     case "realtime.emit_for_users":
@@ -231,6 +256,9 @@ async function handleJob(job: InternalJob) {
     case "result_claim.response_due_check":
       await handleResultClaimResponseDueCheck(job.payload);
       return;
+    case "ladder.snapshot_refresh":
+      await handleLadderSnapshotRefresh(job.payload);
+      return;
     default:
       throw new Error(`Unsupported internal job kind: ${job.kind}`);
   }
@@ -238,6 +266,67 @@ async function handleJob(job: InternalJob) {
 
 function retryDelaySeconds(attempts: number) {
   return Math.min(300, Math.max(5, 2 ** Math.max(0, attempts - 1)));
+}
+
+function addMilliseconds(date: Date, milliseconds: number) {
+  return new Date(date.getTime() + milliseconds);
+}
+
+function closedWindowFromCurrent(window: LadderWindow): LadderWindow {
+  const start = new Date(window.period_start);
+  const end = new Date(window.period_end);
+  const durationMs = end.getTime() - start.getTime();
+  return {
+    period_start: addMilliseconds(start, -durationMs).toISOString(),
+    period_end: start.toISOString()
+  };
+}
+
+function shiftWindow(window: LadderWindow, periodsBack: number): LadderWindow {
+  const start = new Date(window.period_start);
+  const end = new Date(window.period_end);
+  const durationMs = end.getTime() - start.getTime();
+  return {
+    period_start: addMilliseconds(start, -durationMs * periodsBack).toISOString(),
+    period_end: addMilliseconds(end, -durationMs * periodsBack).toISOString()
+  };
+}
+
+function ladderSnapshotIdempotencyKey(period: LadderPeriod, window: LadderWindow) {
+  return `ladder.snapshot_refresh:${period}:${window.period_start}`;
+}
+
+async function enqueueLadderSnapshotRefresh(period: LadderPeriod, window: LadderWindow, runAfter: Date) {
+  await internalJobQueries.enqueue({
+    kind: "ladder.snapshot_refresh",
+    payload: {
+      period,
+      periodStart: window.period_start,
+      periodEnd: window.period_end
+    },
+    priority: 120,
+    idempotencyKey: ladderSnapshotIdempotencyKey(period, window),
+    runAfter,
+    maxAttempts: 8
+  });
+}
+
+async function ensureLadderSnapshotRefreshJobs() {
+  let enqueued = 0;
+  for (const period of ["daily", "weekly"] as const) {
+    const currentWindow = await engagementQueries.currentWindow(period);
+    const closeRunAt = addMilliseconds(new Date(currentWindow.period_end), 2 * 60_000);
+    await enqueueLadderSnapshotRefresh(period, currentWindow, closeRunAt);
+    enqueued += 1;
+
+    const catchupWindows = period === "daily" ? LADDER_DAILY_CATCHUP_WINDOWS : LADDER_WEEKLY_CATCHUP_WINDOWS;
+    const previousWindow = closedWindowFromCurrent(currentWindow);
+    for (let index = 0; index < catchupWindows; index += 1) {
+      await enqueueLadderSnapshotRefresh(period, shiftWindow(previousWindow, index), new Date());
+      enqueued += 1;
+    }
+  }
+  return { enqueued };
 }
 
 export const internalJobService = {
@@ -284,9 +373,15 @@ export const internalJobService = {
       priority: 90
     }, db),
 
-  processDue: async (limit = 25) => {
+  ensureLadderSnapshotRefreshJobs,
+
+  processDue: async (
+    limit = 25,
+    options: { kinds?: InternalJobKind[]; ensureLadderSnapshots?: boolean; sweepResultDeadlines?: boolean } = {}
+  ) => {
+    if (options.ensureLadderSnapshots ?? true) await ensureLadderSnapshotRefreshJobs();
     await internalJobQueries.releaseStaleRunning(180);
-    const jobs = await internalJobQueries.claimDue({ limit, workerId });
+    const jobs = await internalJobQueries.claimDue({ limit, workerId, kinds: options.kinds });
     let processed = 0;
     for (const job of jobs) {
       try {
@@ -304,8 +399,12 @@ export const internalJobService = {
         processed += 1;
       }
     }
-    const { resultReviewService } = await import("./resultReviewService.js");
-    const overdueSweep = await resultReviewService.sweepOverdueSubmittedClaims(Math.max(5, Math.min(limit, 25)));
-    return { processed, overdueClaimsMarked: overdueSweep.marked };
+    let overdueClaimsMarked = 0;
+    if (options.sweepResultDeadlines ?? true) {
+      const { resultReviewService } = await import("./resultReviewService.js");
+      const overdueSweep = await resultReviewService.sweepOverdueSubmittedClaims(Math.max(5, Math.min(limit, 25)));
+      overdueClaimsMarked = overdueSweep.marked;
+    }
+    return { processed, overdueClaimsMarked };
   }
 };

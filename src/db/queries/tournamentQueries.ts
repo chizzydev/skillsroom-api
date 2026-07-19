@@ -84,12 +84,16 @@ export type TournamentSummaryRow = Pick<
   game_slug: string;
   game_name: string;
   ruleset_slug: string | null;
+  created_by_username: string | null;
+  created_by_display_name: string | null;
   registered_entry_count: number;
   checked_in_entry_count: number;
   approved_prize_contribution_minor: number;
 };
 
 export type TournamentDetail = TournamentListRow & {
+  created_by_username: string | null;
+  created_by_display_name: string | null;
   entries: TournamentEntry[];
   entry_members: TournamentEntryMember[];
   stages: TournamentStage[];
@@ -248,12 +252,17 @@ export const tournamentQueries = {
          g.slug AS game_slug,
          g.name AS game_name,
          r.slug AS ruleset_slug,
+         creator_profile.username AS created_by_username,
+         creator_profile.display_name AS created_by_display_name,
          COALESCE(entry_counts.registered_entry_count, 0)::int AS registered_entry_count,
          COALESCE(entry_counts.checked_in_entry_count, 0)::int AS checked_in_entry_count,
          COALESCE(contribution_sums.approved_prize_contribution_minor, 0)::int AS approved_prize_contribution_minor
        FROM page
        INNER JOIN games g ON g.id = page.game_id
        LEFT JOIN match_rulesets r ON r.id = page.ruleset_id
+       LEFT JOIN player_profiles creator_profile
+         ON creator_profile.user_id = page.created_by_user_id
+        AND creator_profile.visibility = 'public'
        LEFT JOIN entry_counts ON entry_counts.tournament_id = page.id
        LEFT JOIN contribution_sums ON contribution_sums.tournament_id = page.id
        ORDER BY page.starts_at NULLS LAST, page.created_at DESC`,
@@ -323,12 +332,17 @@ export const tournamentQueries = {
          g.slug AS game_slug,
          g.name AS game_name,
          r.slug AS ruleset_slug,
+         creator_profile.username AS created_by_username,
+         creator_profile.display_name AS created_by_display_name,
          COALESCE(entry_counts.registered_entry_count, 0)::int AS registered_entry_count,
          COALESCE(entry_counts.checked_in_entry_count, 0)::int AS checked_in_entry_count,
          COALESCE(contribution_sums.approved_prize_contribution_minor, 0)::int AS approved_prize_contribution_minor
        FROM page
        INNER JOIN games g ON g.id = page.game_id
        LEFT JOIN match_rulesets r ON r.id = page.ruleset_id
+       LEFT JOIN player_profiles creator_profile
+         ON creator_profile.user_id = page.created_by_user_id
+        AND creator_profile.visibility = 'public'
        LEFT JOIN entry_counts ON entry_counts.tournament_id = page.id
        LEFT JOIN contribution_sums ON contribution_sums.tournament_id = page.id
        ORDER BY page.starts_at NULLS LAST, page.created_at DESC`,
@@ -401,12 +415,17 @@ export const tournamentQueries = {
          g.slug AS game_slug,
          g.name AS game_name,
          r.slug AS ruleset_slug,
+         creator_profile.username AS created_by_username,
+         creator_profile.display_name AS created_by_display_name,
          COALESCE(entry_counts.registered_entry_count, 0)::int AS registered_entry_count,
          COALESCE(entry_counts.checked_in_entry_count, 0)::int AS checked_in_entry_count,
          COALESCE(contribution_sums.approved_prize_contribution_minor, 0)::int AS approved_prize_contribution_minor
        FROM page
        INNER JOIN games g ON g.id = page.game_id
        LEFT JOIN match_rulesets r ON r.id = page.ruleset_id
+       LEFT JOIN player_profiles creator_profile
+         ON creator_profile.user_id = page.created_by_user_id
+        AND creator_profile.visibility = 'public'
        LEFT JOIN entry_counts ON entry_counts.tournament_id = page.id
        LEFT JOIN contribution_sums ON contribution_sums.tournament_id = page.id
        ORDER BY page.created_at DESC, page.id DESC`,
@@ -540,6 +559,8 @@ export const tournamentQueries = {
          g.slug AS game_slug,
          g.name AS game_name,
          r.slug AS ruleset_slug,
+         creator_profile.username AS created_by_username,
+         creator_profile.display_name AS created_by_display_name,
          (
            SELECT COUNT(*)::int
            FROM tournament_entries te
@@ -561,6 +582,9 @@ export const tournamentQueries = {
        FROM tournaments t
        INNER JOIN games g ON g.id = t.game_id
        LEFT JOIN match_rulesets r ON r.id = t.ruleset_id
+       LEFT JOIN player_profiles creator_profile
+         ON creator_profile.user_id = t.created_by_user_id
+        AND creator_profile.visibility = 'public'
        WHERE t.id = $1`,
       [id]
     );
@@ -2676,6 +2700,8 @@ export const tournamentQueries = {
          g.slug AS game_slug,
          g.name AS game_name,
          r.slug AS ruleset_slug,
+         creator_profile.username AS created_by_username,
+         creator_profile.display_name AS created_by_display_name,
          (
            SELECT COUNT(*)::int
            FROM tournament_entries te
@@ -2853,6 +2879,9 @@ export const tournamentQueries = {
        FROM tournaments t
        INNER JOIN games g ON g.id = t.game_id
        LEFT JOIN match_rulesets r ON r.id = t.ruleset_id
+       LEFT JOIN player_profiles creator_profile
+         ON creator_profile.user_id = t.created_by_user_id
+        AND creator_profile.visibility = 'public'
        WHERE t.id = $1`,
       [id]
     );

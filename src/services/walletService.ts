@@ -1,14 +1,37 @@
 import { randomUUID } from "node:crypto";
 import { dbPool } from "../config/db.js";
 import { appUserQueries } from "../db/queries/appUserQueries.js";
+import { paymentCollectionQueries } from "../db/queries/paymentCollectionQueries.js";
 import { walletQueries } from "../db/queries/walletQueries.js";
 import type { Queryable } from "../db/dbTypes.js";
-import type { JsonRecord, WalletLedgerEntry, WalletLedgerEntryType, WalletTopupStatus } from "../types/domain.js";
+import type {
+  JsonRecord,
+  PaymentIntent,
+  ProviderTransaction,
+  WalletLedgerEntry,
+  WalletLedgerEntryType,
+  WalletTopupStatus
+} from "../types/domain.js";
 import type { AuthenticatedUser } from "../types/auth.js";
 import { AppError } from "../utils/AppError.js";
 import { assertManualCollectionAccount } from "./manualCollectionAccount.js";
+import {
+  manualProviderReviewStatus,
+  manualWalletTopupProviderTransactionId,
+  paymentIntentReviewStatus,
+  providerTransactionReviewStatus,
+  walletTopupIntentReference
+} from "./paymentCollectionService.js";
 import { securityEventService } from "./securityEventService.js";
-import { applyWalletDeltas, type WalletDelta } from "./walletAccounting.js";
+import {
+  applyWalletDeltas,
+  entryFundingReservationDeltas,
+  holdReleaseDeltas,
+  payoutCompletionDeltas,
+  payoutRejectionDeltas,
+  payoutReservationDeltas,
+  type WalletDelta
+} from "./walletAccounting.js";
 
 const DEFAULT_CURRENCY = "NGN";
 
@@ -111,6 +134,10 @@ function topupStatusFromDecision(decision: ReviewTopupInput["decision"]): Extrac
   return decision === "approve" ? "approved" : "rejected";
 }
 
+function payoutStatusFromDecision(decision: ReviewPayoutInput["decision"]) {
+  return decision === "mark_paid" ? "paid" : "rejected";
+}
+
 export const walletService = {
   getOverview: async (actor: AuthenticatedUser) => {
     const client = await dbPool.connect();
@@ -123,9 +150,16 @@ export const walletService = {
       const account = await walletQueries.findOrCreateAccountForUpdate(actor.id, DEFAULT_CURRENCY, client);
       const ledgerEntries = await walletQueries.listLedgerEntries(account.id, 30, undefined, client);
       const topups = await walletQueries.listTopups({ userId: actor.id, limit: 20 }, client);
+      const paymentIntents = await paymentCollectionQueries.listPaymentIntents({ userId: actor.id, limit: 20 }, client);
       const payoutRequests = await walletQueries.listPayoutRequests({ userId: actor.id, limit: 20 }, client);
       await client.query("COMMIT");
-      return { account, ledger_entries: ledgerEntries, topups, payout_requests: payoutRequests };
+      return {
+        account,
+        ledger_entries: ledgerEntries,
+        topups,
+        payment_intents: paymentIntents,
+        payout_requests: payoutRequests
+      };
     } catch (error) {
       await client.query("ROLLBACK");
       throw error;
@@ -248,9 +282,36 @@ export const walletService = {
         );
       }
 
+      const intentReference = walletTopupIntentReference();
+      const providerReference = input.transferReference ?? intentReference;
+      const paymentIntent = await paymentCollectionQueries.createPaymentIntent(
+        {
+          intentReference,
+          userId: input.actor.id,
+          walletAccountId: account.id,
+          purpose: "wallet_topup",
+          collectionMethod: "manual_bank_transfer",
+          providerCode: "manual",
+          providerReference,
+          currency: account.currency,
+          amountMinor: input.amountMinor,
+          status: "submitted",
+          sourceType: "wallet_topup",
+          submittedAt: new Date(),
+          metadata: {
+            collection_bank_name: input.collectionBankName,
+            collection_account_number: input.collectionAccountNumber,
+            collection_account_name: input.collectionAccountName,
+            transfer_reference: input.transferReference ?? null
+          }
+        },
+        client
+      );
+
       const topup = await walletQueries.createTopup(
         {
           walletAccountId: account.id,
+          paymentIntentId: paymentIntent.id,
           userId: input.actor.id,
           currency: account.currency,
           amountMinor: input.amountMinor,
@@ -266,6 +327,36 @@ export const walletService = {
         },
         client
       );
+      const linkedPaymentIntent = await paymentCollectionQueries.attachPaymentIntentSource(
+        {
+          paymentIntentId: paymentIntent.id,
+          sourceType: "wallet_topup",
+          sourceId: topup.id,
+          metadata: { wallet_topup_id: topup.id }
+        },
+        client
+      );
+      const providerTransaction = await paymentCollectionQueries.createProviderTransaction(
+        {
+          paymentIntentId: paymentIntent.id,
+          userId: input.actor.id,
+          providerCode: "manual",
+          providerTransactionId: manualWalletTopupProviderTransactionId(topup.id),
+          providerReference,
+          providerStatus: "proof_submitted",
+          status: "submitted",
+          currency: account.currency,
+          amountMinor: input.amountMinor,
+          rawPayload: {
+            transfer_reference: input.transferReference ?? null,
+            sender_account_name: input.senderAccountName ?? null,
+            sender_bank_name: input.senderBankName ?? null,
+            proof_url: input.proofUrl
+          },
+          metadata: { wallet_topup_id: topup.id }
+        },
+        client
+      );
 
       await client.query("COMMIT");
       await securityEventService.record({
@@ -274,7 +365,7 @@ export const walletService = {
         message: "Wallet top-up submitted.",
         metadata: { topup_id: topup.id, amount_minor: topup.amount_minor }
       });
-      return { topup };
+      return { topup, payment_intent: linkedPaymentIntent, provider_transaction: providerTransaction };
     } catch (error) {
       await client.query("ROLLBACK");
       throw error;
@@ -320,16 +411,50 @@ export const walletService = {
         );
       }
 
+      const reviewedStatus = topupStatusFromDecision(input.decision);
       const reviewedTopup = await walletQueries.updateTopupReview(
         {
           topupId: topup.id,
-          status: topupStatusFromDecision(input.decision),
+          status: reviewedStatus,
           reviewedByUserId: input.actor.id,
           reviewNote: input.note,
           walletLedgerTransactionId: transactionId
         },
         client
       );
+      let paymentIntent: PaymentIntent | null = null;
+      let providerTransactions: ProviderTransaction[] = [];
+      if (topup.payment_intent_id) {
+        paymentIntent = await paymentCollectionQueries.updatePaymentIntentReview(
+          {
+            paymentIntentId: topup.payment_intent_id,
+            status: paymentIntentReviewStatus(reviewedStatus),
+            walletLedgerTransactionId: transactionId,
+            metadata: {
+              wallet_topup_id: topup.id,
+              reviewed_by_user_id: input.actor.id,
+              review_note: input.note ?? null
+            }
+          },
+          client
+        );
+        if (!paymentIntent) {
+          throw new AppError("This payment has already been reviewed.", 409, "PAYMENT_INTENT_ALREADY_REVIEWED");
+        }
+        providerTransactions = await paymentCollectionQueries.updateProviderTransactionsForIntentReview(
+          {
+            paymentIntentId: topup.payment_intent_id,
+            status: providerTransactionReviewStatus(reviewedStatus),
+            providerStatus: manualProviderReviewStatus(reviewedStatus),
+            metadata: {
+              wallet_topup_id: topup.id,
+              reviewed_by_user_id: input.actor.id,
+              review_note: input.note ?? null
+            }
+          },
+          client
+        );
+      }
 
       await client.query("COMMIT");
       await securityEventService.record({
@@ -339,7 +464,12 @@ export const walletService = {
         message: "Wallet top-up reviewed.",
         metadata: { topup_id: reviewedTopup.id, amount_minor: reviewedTopup.amount_minor }
       });
-      return { topup: reviewedTopup, ledger_entries: ledgerEntries };
+      return {
+        topup: reviewedTopup,
+        ledger_entries: ledgerEntries,
+        payment_intent: paymentIntent,
+        provider_transactions: providerTransactions
+      };
     } catch (error) {
       await client.query("ROLLBACK");
       throw error;
@@ -465,20 +595,31 @@ export const walletService = {
       await client.query("BEGIN");
       const account = await walletQueries.findOrCreateAccountForUpdate(input.userId, DEFAULT_CURRENCY, client);
       assertActiveWalletStatus(account.status);
+      const reservation = entryFundingReservationDeltas(
+        {
+          availableBalanceMinor: account.available_balance_minor,
+          winningsBalanceMinor: account.winnings_balance_minor
+        },
+        input.amountMinor
+      );
+      const metadata = {
+        ...(input.metadata ?? {}),
+        funding_split_minor: {
+          available: reservation.split.availableMinor,
+          winnings: reservation.split.winningsMinor
+        }
+      };
       const transactionId = randomUUID();
       const ledgerEntries = await walletService.appendWalletTransaction(
         {
           account,
-          deltas: [
-            { bucket: "available", direction: "debit", amountMinor: input.amountMinor },
-            { bucket: "locked", direction: "credit", amountMinor: input.amountMinor }
-          ],
+          deltas: reservation.deltas,
           entryType: input.sourceType === "tournament" ? "tournament_hold_created" : "match_hold_created",
           sourceType: input.sourceType,
           sourceId: input.sourceId,
           transactionId,
           createdByUserId: input.actor.id,
-          metadata: input.metadata
+          metadata
         },
         client
       );
@@ -494,7 +635,7 @@ export const walletService = {
           reason: input.reason,
           createdLedgerTransactionId: transactionId,
           expiresAt: input.expiresAt,
-          metadata: input.metadata
+          metadata
         },
         client
       );
@@ -521,10 +662,7 @@ export const walletService = {
       const ledgerEntries = await walletService.appendWalletTransaction(
         {
           account,
-          deltas: [
-            { bucket: "locked", direction: "debit", amountMinor: hold.amount_minor },
-            { bucket: "available", direction: "credit", amountMinor: hold.amount_minor }
-          ],
+          deltas: holdReleaseDeltas(hold.amount_minor, hold.metadata),
           entryType: input.sourceType === "tournament" ? "tournament_hold_released" : "match_hold_released",
           sourceType: input.sourceType,
           sourceId: input.sourceId,
@@ -567,18 +705,6 @@ export const walletService = {
         );
       }
       const transactionId = randomUUID();
-      const ledgerEntries = await walletService.appendWalletTransaction(
-        {
-          account,
-          deltas: [{ bucket: "winnings", direction: "debit", amountMinor: input.amountMinor }],
-          entryType: "payout_requested",
-          sourceType: "wallet_payout_request",
-          transactionId,
-          createdByUserId: input.actor.id,
-          metadata: { payout_bank_name: input.payoutBankName }
-        },
-        client
-      );
       const payoutRequest = await walletQueries.createPayoutRequest(
         {
           walletAccountId: account.id,
@@ -593,6 +719,22 @@ export const walletService = {
           payoutNote: input.payoutNote,
           requestedLedgerTransactionId: transactionId,
           metadata: input.metadata
+        },
+        client
+      );
+      const ledgerEntries = await walletService.appendWalletTransaction(
+        {
+          account,
+          deltas: payoutReservationDeltas(input.amountMinor),
+          entryType: "payout_requested",
+          sourceType: "wallet_payout_request",
+          sourceId: payoutRequest.id,
+          transactionId,
+          createdByUserId: input.actor.id,
+          metadata: {
+            payout_request_id: payoutRequest.id,
+            payout_bank_name: input.payoutBankName
+          }
         },
         client
       );
@@ -624,25 +766,45 @@ export const walletService = {
 
       const payoutRequest = await walletQueries.findPayoutRequestForUpdate(input.payoutRequestId, client);
       if (!payoutRequest) throw new AppError("Wallet payout request was not found.", 404, "WALLET_PAYOUT_NOT_FOUND");
+      const targetStatus = payoutStatusFromDecision(input.decision);
       if (payoutRequest.status !== "requested") {
-        throw new AppError("Only requested wallet payouts can be reviewed.", 409, "WALLET_PAYOUT_NOT_REVIEWABLE");
+        if (payoutRequest.status === targetStatus) {
+          if (
+            input.decision === "mark_paid" &&
+            payoutRequest.payment_reference &&
+            input.paymentReference &&
+            payoutRequest.payment_reference !== input.paymentReference
+          ) {
+            throw new AppError(
+              "This payout has already been marked complete with a different payment reference.",
+              409,
+              "WALLET_PAYOUT_REFERENCE_MISMATCH"
+            );
+          }
+
+          await client.query("COMMIT");
+          return { payout_request: payoutRequest, ledger_entries: [] };
+        }
+
+        throw new AppError("This payout request has already been reviewed.", 409, "WALLET_PAYOUT_ALREADY_REVIEWED");
       }
 
       let ledgerEntries: WalletLedgerEntry[] = [];
       let paidLedgerTransactionId: string | undefined;
 
+      const account = await walletQueries.findOrCreateAccountForUpdate(
+        payoutRequest.user_id,
+        payoutRequest.currency,
+        client
+      );
+      assertActiveWalletStatus(account.status);
+
       if (input.decision === "reject") {
-        const account = await walletQueries.findOrCreateAccountForUpdate(
-          payoutRequest.user_id,
-          payoutRequest.currency,
-          client
-        );
-        assertActiveWalletStatus(account.status);
         const transactionId = randomUUID();
         ledgerEntries = await walletService.appendWalletTransaction(
           {
             account,
-            deltas: [{ bucket: "winnings", direction: "credit", amountMinor: payoutRequest.amount_minor }],
+            deltas: payoutRejectionDeltas(payoutRequest.amount_minor),
             entryType: "payout_rejected_returned",
             sourceType: "wallet_payout_request",
             sourceId: payoutRequest.id,
@@ -653,13 +815,30 @@ export const walletService = {
           client
         );
       } else {
-        paidLedgerTransactionId = payoutRequest.requested_ledger_transaction_id ?? undefined;
+        const transactionId = randomUUID();
+        ledgerEntries = await walletService.appendWalletTransaction(
+          {
+            account,
+            deltas: payoutCompletionDeltas(payoutRequest.amount_minor),
+            entryType: "payout_paid",
+            sourceType: "wallet_payout_request",
+            sourceId: payoutRequest.id,
+            transactionId,
+            createdByUserId: input.actor.id,
+            metadata: {
+              payment_reference: input.paymentReference,
+              review_note: input.note
+            }
+          },
+          client
+        );
+        paidLedgerTransactionId = transactionId;
       }
 
       const reviewedPayout = await walletQueries.updatePayoutRequestReview(
         {
           payoutRequestId: payoutRequest.id,
-          status: input.decision === "mark_paid" ? "paid" : "rejected",
+          status: targetStatus,
           reviewedByUserId: input.actor.id,
           reviewNote: input.note,
           paidLedgerTransactionId,
@@ -667,6 +846,9 @@ export const walletService = {
         },
         client
       );
+      if (!reviewedPayout) {
+        throw new AppError("This payout request has already been reviewed.", 409, "WALLET_PAYOUT_ALREADY_REVIEWED");
+      }
 
       await client.query("COMMIT");
       await securityEventService.record({

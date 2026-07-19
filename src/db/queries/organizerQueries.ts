@@ -148,13 +148,24 @@ export const organizerQueries = {
          pp.avatar_url,
          NULL::text AS banner_url,
          pp.reputation_score,
-         '[]'::jsonb AS game_focus,
+         COALESCE(game_focus.games, '[]'::jsonb) AS game_focus,
          pp.user_id AS captain_user_id,
          pp.username AS captain_username,
          pp.display_name AS captain_display_name,
          pp.created_at
        FROM player_profiles pp
        INNER JOIN app_users au ON au.id = pp.user_id
+       LEFT JOIN LATERAL (
+         SELECT jsonb_agg(game_names.name ORDER BY game_names.name) AS games
+         FROM (
+           SELECT DISTINCT g.name
+           FROM tournaments t
+           INNER JOIN games g ON g.id = t.game_id
+           LEFT JOIN tournament_hosts th ON th.tournament_id = t.id AND th.user_id = pp.user_id AND th.status = 'active'
+           WHERE (t.created_by_user_id = pp.user_id OR th.id IS NOT NULL)
+             AND t.status IN ('published', 'registration_open', 'registration_locked', 'seeding', 'in_progress', 'awaiting_results', 'under_review', 'disputed', 'settlement_pending', 'completed')
+         ) game_names
+       ) game_focus ON TRUE
        WHERE (pp.username = $1 OR pp.user_id = $1)
          AND pp.visibility = 'public'
          AND pp.profile_completed_at IS NOT NULL
@@ -311,26 +322,60 @@ export const organizerQueries = {
              AND COALESCE(au.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
            ORDER BY CASE cm.role WHEN 'captain' THEN 0 WHEN 'member' THEN 1 ELSE 2 END, COALESCE(pp.display_name, pp.username, cm.user_id) ASC
            LIMIT 24`
-        : `SELECT DISTINCT ON (pp.user_id)
-             pp.user_id,
-             CASE WHEN t.created_by_user_id = pp.user_id THEN 'creator' ELSE th.role::text END AS role,
-             pp.username,
-             pp.display_name,
-             pp.reputation_score,
-             pp.city,
-             pp.campus,
-             th.created_at AS joined_at
-           FROM tournament_hosts th
-           INNER JOIN tournaments t ON t.id = th.tournament_id
-           INNER JOIN app_users au ON au.id = th.user_id
-           LEFT JOIN player_profiles pp ON pp.user_id = th.user_id
-           WHERE (t.created_by_user_id = $1 OR EXISTS (
-             SELECT 1 FROM tournament_hosts anchor WHERE anchor.tournament_id = t.id AND anchor.user_id = $1 AND anchor.status = 'active'
-           ))
-             AND th.status = 'active'
-             AND au.status = 'active'
-             AND COALESCE(au.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
-           ORDER BY pp.user_id, th.created_at DESC
+        : `SELECT DISTINCT ON (host_members.user_id)
+             host_members.user_id,
+             host_members.role,
+             host_members.username,
+             host_members.display_name,
+             host_members.reputation_score,
+             host_members.city,
+             host_members.campus,
+             host_members.joined_at
+           FROM (
+             SELECT
+               creator_pp.user_id,
+               'creator'::text AS role,
+               creator_pp.username,
+               creator_pp.display_name,
+               creator_pp.reputation_score,
+               creator_pp.city,
+               creator_pp.campus,
+               MIN(t.created_at) AS joined_at,
+               0 AS role_rank
+             FROM tournaments t
+             INNER JOIN app_users creator_au ON creator_au.id = t.created_by_user_id
+             LEFT JOIN player_profiles creator_pp ON creator_pp.user_id = t.created_by_user_id
+             WHERE t.created_by_user_id = $1
+               AND t.status IN ('published', 'registration_open', 'registration_locked', 'seeding', 'in_progress', 'awaiting_results', 'under_review', 'disputed', 'settlement_pending', 'completed')
+               AND creator_au.status = 'active'
+               AND COALESCE(creator_au.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
+               AND creator_pp.visibility = 'public'
+             GROUP BY creator_pp.user_id, creator_pp.username, creator_pp.display_name, creator_pp.reputation_score, creator_pp.city, creator_pp.campus
+             UNION ALL
+             SELECT
+               pp.user_id,
+               th.role::text AS role,
+               pp.username,
+               pp.display_name,
+               pp.reputation_score,
+               pp.city,
+               pp.campus,
+               th.created_at AS joined_at,
+               CASE th.role WHEN 'creator' THEN 1 WHEN 'co_host' THEN 2 WHEN 'sponsor' THEN 3 ELSE 4 END AS role_rank
+             FROM tournament_hosts th
+             INNER JOIN tournaments t ON t.id = th.tournament_id
+             INNER JOIN app_users au ON au.id = th.user_id
+             LEFT JOIN player_profiles pp ON pp.user_id = th.user_id
+             WHERE (t.created_by_user_id = $1 OR EXISTS (
+               SELECT 1 FROM tournament_hosts anchor WHERE anchor.tournament_id = t.id AND anchor.user_id = $1 AND anchor.status = 'active'
+             ))
+               AND th.status = 'active'
+               AND au.status = 'active'
+               AND COALESCE(au.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
+               AND pp.visibility = 'public'
+           ) host_members
+           WHERE host_members.user_id IS NOT NULL
+           ORDER BY host_members.user_id, host_members.role_rank ASC, host_members.joined_at DESC
            LIMIT 24`,
       [brand.id]
     );

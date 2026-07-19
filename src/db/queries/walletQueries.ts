@@ -322,6 +322,7 @@ export const walletQueries = {
       userId: string;
       currency: string;
       amountMinor: number;
+      paymentIntentId?: string;
       collectionBankName: string;
       collectionAccountNumber: string;
       collectionAccountName: string;
@@ -340,6 +341,7 @@ export const walletQueries = {
          user_id,
          currency,
          amount_minor,
+         payment_intent_id,
          collection_bank_name,
          collection_account_number,
          collection_account_name,
@@ -350,13 +352,14 @@ export const walletQueries = {
          proof_note,
          metadata
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb)
        RETURNING *`,
       [
         input.walletAccountId,
         input.userId,
         input.currency,
         input.amountMinor,
+        input.paymentIntentId ?? null,
         input.collectionBankName,
         input.collectionAccountNumber,
         input.collectionAccountName,
@@ -713,7 +716,7 @@ export const walletQueries = {
       paymentReference?: string | null;
     },
     db: Queryable
-  ): Promise<WalletPayoutRequest> => {
+  ): Promise<WalletPayoutRequest | null> => {
     const result = await db.query<WalletPayoutRequestRow>(
       `UPDATE wallet_payout_requests
        SET status = $2,
@@ -725,6 +728,7 @@ export const walletQueries = {
            paid_at = CASE WHEN $2::wallet_payout_request_status = 'paid' THEN NOW() ELSE paid_at END,
            updated_at = NOW()
        WHERE id = $1
+         AND status = 'requested'
        RETURNING *`,
       [
         input.payoutRequestId,
@@ -735,9 +739,7 @@ export const walletQueries = {
         input.paymentReference ?? null
       ]
     );
-    const row = result.rows[0];
-    if (!row) throw new Error("Wallet payout request review update failed.");
-    return mapPayoutRequest(row);
+    return result.rows[0] ? mapPayoutRequest(result.rows[0]) : null;
   },
 
   listPayoutRequests: async (

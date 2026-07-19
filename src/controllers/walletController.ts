@@ -1,4 +1,5 @@
 import type { Request, Response } from "express";
+import { paymentCollectionQueries } from "../db/queries/paymentCollectionQueries.js";
 import { walletQueries } from "../db/queries/walletQueries.js";
 import { walletService } from "../services/walletService.js";
 import type { WalletPayoutRequestStatus, WalletTopupStatus } from "../types/domain.js";
@@ -129,9 +130,23 @@ export const walletController = {
 
   dashboard: async (req: Request, res: Response) => {
     const limit = req.query.limit ? Number(req.query.limit) : 100;
-    const [pendingTopups, suspiciousDuplicates, activeHolds, payoutRequests, recentLedgerEntries, roomTimeline, tournamentTimeline] =
+    const [
+      pendingTopups,
+      pendingPaymentIntents,
+      pendingProviderTransactions,
+      receivedWebhookEvents,
+      suspiciousDuplicates,
+      activeHolds,
+      payoutRequests,
+      recentLedgerEntries,
+      roomTimeline,
+      tournamentTimeline
+    ] =
       await Promise.all([
         walletQueries.listTopups({ status: "submitted", limit }),
+        paymentCollectionQueries.listPaymentIntents({ status: "submitted", limit }),
+        paymentCollectionQueries.listProviderTransactions({ status: "submitted", limit }),
+        paymentCollectionQueries.listWebhookEvents({ status: "received", limit }),
         walletQueries.listSuspiciousTopupGroups(20),
         walletQueries.listActiveHolds({ userId: req.query.user_id as string | undefined, limit }),
         walletQueries.listPayoutRequests({ status: "requested", limit }),
@@ -146,6 +161,9 @@ export const walletController = {
 
     res.json(ok({
       pending_topups: pendingTopups,
+      pending_payment_intents: pendingPaymentIntents,
+      pending_provider_transactions: pendingProviderTransactions,
+      received_webhook_events: receivedWebhookEvents,
       suspicious_duplicates: suspiciousDuplicates,
       active_holds: activeHolds,
       payout_requests: payoutRequests,

@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { reviewWalletTopupSchema, submitWalletTopupSchema } from "./walletValidator.js";
+import {
+  reviewWalletPayoutSchema,
+  reviewWalletTopupSchema,
+  submitWalletTopupSchema
+} from "./walletValidator.js";
 
 const proofFileUrl = "/api/evidence-files/evidence-v1_wallet_user456_11111111-1111-4111-8111-111111111111.png";
 
@@ -35,5 +39,17 @@ describe("walletValidator", () => {
 
   it("requires explicit admin review decisions", () => {
     expect(() => reviewWalletTopupSchema.parse({ note: "confirmed" })).toThrow();
+  });
+
+  it("requires a bank transfer reference before marking a payout complete", () => {
+    expect(() => reviewWalletPayoutSchema.parse({ decision: "mark_paid" })).toThrow(
+      "Add the bank transfer reference before marking this payout paid."
+    );
+  });
+
+  it("requires a clear reason before rejecting a payout", () => {
+    expect(() => reviewWalletPayoutSchema.parse({ decision: "reject" })).toThrow(
+      "Add a short reason before rejecting this payout."
+    );
   });
 });

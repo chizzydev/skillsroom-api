@@ -14,6 +14,7 @@
     "test:watch": "vitest",
     "lint": "eslint .",
     "launch:check": "tsx src/workers/launch-check.ts",
+    "ladder:snapshot:catchup": "tsx src/workers/ladder-snapshot-catchup.ts",
     "tournament:operator-qa": "tsx src/workers/tournament-operator-qa-check.ts",
     "tournament:launch-checklist": "tsx src/workers/tournament-launch-checklist.ts",
     "tournament:dry-run-check": "tsx src/workers/tournament-live-dry-run-check.ts",

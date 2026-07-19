@@ -61,6 +61,7 @@ import { realtimeEventService } from "./realtimeEventService.js";
 import { securityEventService } from "./securityEventService.js";
 import { assertManualCollectionAccount } from "./manualCollectionAccount.js";
 import { walletService } from "./walletService.js";
+import { entryFundingReservationDeltas, holdReleaseDeltas } from "./walletAccounting.js";
 
 const cumulativeTournamentFormats = new Set<TournamentFormat>(["free_for_all", "leaderboard", "race", "time_trial", "grand_prix"]);
 
@@ -5344,12 +5345,22 @@ export const tournamentService = {
       if (account.status !== "active") {
         throw new AppError("Your wallet is not active right now.", 409, "WALLET_NOT_ACTIVE");
       }
-      if (account.available_balance_minor < tournament.entry_fee_amount_minor) {
-        throw new AppError("Your Skillsroom Balance is not enough for this tournament entry.", 409, "WALLET_INSUFFICIENT_BALANCE", {
-          available_balance_minor: account.available_balance_minor,
-          required_amount_minor: tournament.entry_fee_amount_minor
-        });
-      }
+      const reservation = entryFundingReservationDeltas(
+        {
+          availableBalanceMinor: account.available_balance_minor,
+          winningsBalanceMinor: account.winnings_balance_minor
+        },
+        tournament.entry_fee_amount_minor
+      );
+      const fundingMetadata = {
+        tournament_id: tournament.id,
+        entry_id: entry.id,
+        funding_source: "skillsroom_balance",
+        funding_split_minor: {
+          available: reservation.split.availableMinor,
+          winnings: reservation.split.winningsMinor
+        }
+      };
 
       const existingHold = await walletQueries.findActiveHoldForUpdate(account.id, "tournament", entry.id, client);
       if (existingHold) {
@@ -5362,20 +5373,13 @@ export const tournamentService = {
       await walletService.appendWalletTransaction(
         {
           account,
-          deltas: [
-            { bucket: "available", direction: "debit", amountMinor: tournament.entry_fee_amount_minor },
-            { bucket: "locked", direction: "credit", amountMinor: tournament.entry_fee_amount_minor }
-          ],
+          deltas: reservation.deltas,
           entryType: "tournament_hold_created",
           sourceType: "tournament",
           sourceId: entry.id,
           transactionId,
           createdByUserId: input.actor.id,
-          metadata: {
-            tournament_id: tournament.id,
-            entry_id: entry.id,
-            funding_source: "skillsroom_balance"
-          }
+          metadata: fundingMetadata
         },
         client
       );
@@ -5390,11 +5394,7 @@ export const tournamentService = {
           sourceId: entry.id,
           reason: "tournament_entry_funding",
           createdLedgerTransactionId: transactionId,
-          metadata: {
-            tournament_id: tournament.id,
-            entry_id: entry.id,
-            funding_source: "skillsroom_balance"
-          }
+          metadata: fundingMetadata
         },
         client
       );
@@ -5409,7 +5409,7 @@ export const tournamentService = {
           amountMinor: tournament.entry_fee_amount_minor,
           externalReference: `WALLET-${hold.id}`,
           notes: "Paid from Skillsroom Balance.",
-          metadata: { funding_source: "skillsroom_balance", wallet_hold_id: hold.id }
+          metadata: { ...fundingMetadata, wallet_hold_id: hold.id }
         },
         client
       );
@@ -6923,10 +6923,7 @@ export const tournamentService = {
         await walletService.appendWalletTransaction(
           {
             account,
-            deltas: [
-              { bucket: "locked", direction: "debit", amountMinor: hold.amount_minor },
-              { bucket: "available", direction: "credit", amountMinor: hold.amount_minor }
-            ],
+            deltas: holdReleaseDeltas(hold.amount_minor, hold.metadata),
             entryType: "tournament_hold_released",
             sourceType: "tournament",
             sourceId: entry.id,
@@ -7865,10 +7862,7 @@ export const tournamentService = {
           await walletService.appendWalletTransaction(
             {
               account,
-              deltas: [
-                { bucket: "locked", direction: "debit", amountMinor: hold.amount_minor },
-                { bucket: "available", direction: "credit", amountMinor: hold.amount_minor }
-              ],
+              deltas: holdReleaseDeltas(hold.amount_minor, hold.metadata),
               entryType: "tournament_hold_released",
               sourceType: "tournament",
               sourceId: entry.id,

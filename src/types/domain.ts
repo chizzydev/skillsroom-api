@@ -114,6 +114,25 @@ export type WalletLedgerEntryType =
 export type WalletTopupStatus = "submitted" | "approved" | "rejected" | "cancelled";
 export type WalletHoldStatus = "active" | "released" | "captured" | "cancelled" | "expired";
 export type WalletPayoutRequestStatus = "requested" | "approved" | "paid" | "rejected" | "cancelled" | "failed";
+export type PaymentIntentStatus =
+  | "requires_payment"
+  | "submitted"
+  | "processing"
+  | "succeeded"
+  | "failed"
+  | "cancelled"
+  | "expired";
+export type PaymentIntentPurpose = "wallet_topup";
+export type PaymentCollectionMethod = "manual_bank_transfer" | "provider_checkout" | "virtual_account";
+export type ProviderTransactionStatus =
+  | "submitted"
+  | "pending"
+  | "successful"
+  | "failed"
+  | "reversed"
+  | "mismatched"
+  | "ignored";
+export type PaymentWebhookEventStatus = "received" | "verified" | "processed" | "ignored" | "failed";
 export type ModerationStatus = "clear" | "watchlisted" | "restricted" | "suspended" | "banned";
 export type ModerationActionType = "note" | "warn" | "restrict" | "suspend" | "ban" | "release_hold" | "room_hold";
 export type ModerationActionStatus = "active" | "expired" | "reversed";
@@ -282,6 +301,7 @@ export type WalletLedgerEntry = {
 export type WalletTopup = {
   id: string;
   wallet_account_id: string | null;
+  payment_intent_id: string | null;
   user_id: string;
   currency: string;
   amount_minor: number;
@@ -299,6 +319,67 @@ export type WalletTopup = {
   reviewed_at: string | null;
   review_note: string | null;
   wallet_ledger_transaction_id: string | null;
+  metadata: JsonRecord;
+  created_at: string;
+  updated_at: string;
+};
+
+export type PaymentIntent = {
+  id: string;
+  intent_reference: string;
+  user_id: string;
+  wallet_account_id: string | null;
+  purpose: PaymentIntentPurpose;
+  collection_method: PaymentCollectionMethod;
+  provider_code: string;
+  provider_reference: string | null;
+  currency: string;
+  amount_minor: number;
+  status: PaymentIntentStatus;
+  source_type: string | null;
+  source_id: string | null;
+  submitted_at: string | null;
+  confirmed_at: string | null;
+  cancelled_at: string | null;
+  expires_at: string | null;
+  wallet_ledger_transaction_id: string | null;
+  metadata: JsonRecord;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ProviderTransaction = {
+  id: string;
+  payment_intent_id: string | null;
+  user_id: string | null;
+  provider_code: string;
+  provider_transaction_id: string | null;
+  provider_reference: string | null;
+  provider_status: string | null;
+  status: ProviderTransactionStatus;
+  currency: string;
+  amount_minor: number;
+  paid_at: string | null;
+  raw_payload: JsonRecord;
+  metadata: JsonRecord;
+  created_at: string;
+  updated_at: string;
+};
+
+export type PaymentWebhookEvent = {
+  id: string;
+  provider_code: string;
+  provider_event_id: string | null;
+  provider_transaction_id: string | null;
+  provider_reference: string | null;
+  payment_intent_id: string | null;
+  status: PaymentWebhookEventStatus;
+  signature_valid: boolean | null;
+  received_at: string;
+  processed_at: string | null;
+  error_message: string | null;
+  headers: JsonRecord;
+  raw_payload: JsonRecord;
   metadata: JsonRecord;
   created_at: string;
   updated_at: string;
