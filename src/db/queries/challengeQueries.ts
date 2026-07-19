@@ -4,6 +4,7 @@ import type { Queryable } from "../dbTypes.js";
 
 export type ChallengeListFilters = {
   actorUserId: string;
+  scope?: "mine";
   visibility?: MatchChallengeVisibility;
   status?: MatchChallengeStatus;
   gameSlug?: string;
@@ -174,6 +175,7 @@ export const challengeQueries = {
          AND ($4::text IS NULL OR lower(mc.platform) = $4)
          AND ($5::text IS NULL OR lower(mc.region) = $5)
          AND ($6::text IS NULL OR mc.skill_level = $6)
+         AND ($9::text IS NULL OR ($9 = 'mine' AND mc.creator_user_id = $7))
          AND (
            mc.visibility = 'public'
            OR mc.creator_user_id = $7
@@ -196,7 +198,8 @@ export const challengeQueries = {
         normalizeSearch(filters.region),
         filters.skillLevel ?? null,
         filters.actorUserId,
-        limit
+        limit,
+        filters.scope ?? null
       ]
     );
 

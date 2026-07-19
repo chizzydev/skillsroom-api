@@ -52,6 +52,7 @@ export const matchRoomController = {
         region: req.query.region as string | undefined,
         skillLevel: req.query.skill_level as never,
         visibility: req.query.visibility as never,
+        scope: req.query.scope as never,
         limit: req.query.limit as number | undefined
       },
       requireUser(req)

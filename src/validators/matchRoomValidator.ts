@@ -33,6 +33,7 @@ export const listMatchChallengesQuerySchema = z.object({
   region: z.string().trim().min(2).max(80).optional(),
   skill_level: challengeSkillLevelSchema.optional(),
   visibility: challengeVisibilitySchema.optional(),
+  scope: z.enum(["mine"]).optional(),
   limit: z.coerce.number().int().min(1).max(50).default(24)
 });
 

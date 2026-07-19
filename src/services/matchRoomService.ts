@@ -121,6 +121,7 @@ export const matchRoomService = {
       region?: string;
       skillLevel?: MatchChallengeSkillLevel;
       visibility?: MatchChallengeVisibility;
+      scope?: "mine";
       limit?: number;
     },
     actor: AuthenticatedUser
@@ -134,6 +135,7 @@ export const matchRoomService = {
         region: input.region,
         skillLevel: input.skillLevel,
         visibility: input.visibility,
+        scope: input.scope,
         limit: input.limit,
         status: "open"
       })

@@ -82,4 +82,18 @@ describe("matchRoomValidator", () => {
       })
     ).toThrow();
   });
+
+  it("accepts the mine challenge scope", () => {
+    const parsed = listMatchChallengesQuerySchema.parse({
+      scope: "mine",
+      visibility: "private",
+      limit: 12
+    });
+
+    expect(parsed).toMatchObject({
+      scope: "mine",
+      visibility: "private",
+      limit: 12
+    });
+  });
 });
