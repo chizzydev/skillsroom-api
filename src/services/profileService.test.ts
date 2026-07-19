@@ -17,7 +17,7 @@ describe("buildTrustBadges", () => {
     expect(badges).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ key: "verified_profile", label: "Verified profile", value: "Ready", tone: "strong" }),
-        expect.objectContaining({ key: "verified_game_handle", label: "Verified game handle", value: "Verified", tone: "strong" }),
+        expect.objectContaining({ key: "verified_game_handle", label: "Game handle check", value: "Verified", tone: "strong" }),
         expect.objectContaining({ key: "completed_matches", label: "Completed matches", value: "24", tone: "strong" }),
         expect.objectContaining({ key: "dispute_rate", label: "Dispute rate", value: "4%", tone: "good" }),
         expect.objectContaining({ key: "no_show_rate", label: "No-show rate", value: "0%", tone: "strong" }),
