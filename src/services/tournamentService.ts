@@ -4962,7 +4962,7 @@ export const tournamentService = {
         client
       );
 
-      emailNotifications.push(await createTournamentNotification(
+      const hostNotification = await createTournamentNotification(
         {
           userId: hostUser.id,
           actorUserId: input.actor.id,
@@ -4974,7 +4974,44 @@ export const tournamentService = {
           metadata: { host_role: input.role, permissions }
         },
         client
-      ));
+      );
+      emailNotifications.push(hostNotification);
+      await realtimeEventService.emitNotificationCreated(
+        hostNotification,
+        input.actor.id,
+        tournament.id,
+        client
+      );
+      await realtimeEventService.emitTournamentEvent(
+        tournament.id,
+        {
+          eventType: "tournament.host.granted",
+          entityType: "tournament_host",
+          entityId: host.id,
+          actorUserId: input.actor.id,
+          payload: {
+            host_user_id: hostUser.id,
+            host_role: input.role,
+            permissions
+          }
+        },
+        client
+      );
+      await realtimeEventService.emitForOperators(
+        {
+          eventType: "admin.queue.tournaments.changed",
+          entityType: "tournament_host",
+          entityId: host.id,
+          tournamentId: tournament.id,
+          actorUserId: input.actor.id,
+          payload: {
+            reason: "host_access_granted",
+            host_user_id: hostUser.id,
+            host_role: input.role
+          }
+        },
+        client
+      );
       await communityReferralService.refreshRewardStatusForUser(input.actor.id, client);
 
       await client.query("COMMIT");
@@ -5031,6 +5068,38 @@ export const tournamentService = {
             schedule_changed: Boolean(
               input.registrationOpensAt || input.registrationClosesAt || input.startsAt || input.endsAt
             )
+          }
+        },
+        client
+      );
+      await realtimeEventService.emitTournamentEvent(
+        tournament.id,
+        {
+          eventType: "tournament.host.event_updated",
+          entityType: "tournament",
+          entityId: tournament.id,
+          actorUserId: input.actor.id,
+          payload: {
+            title_changed: Boolean(input.title),
+            description_changed: Boolean(input.description),
+            schedule_changed: Boolean(
+              input.registrationOpensAt || input.registrationClosesAt || input.startsAt || input.endsAt
+            ),
+            sponsor_changed: Boolean(input.settings?.sponsor_label || input.settings?.sponsor_url),
+            featured_changed: Object.prototype.hasOwnProperty.call(input.settings ?? {}, "featured")
+          }
+        },
+        client
+      );
+      await realtimeEventService.emitForOperators(
+        {
+          eventType: "admin.queue.tournaments.changed",
+          entityType: "tournament",
+          entityId: tournament.id,
+          tournamentId: tournament.id,
+          actorUserId: input.actor.id,
+          payload: {
+            reason: "event_details_updated"
           }
         },
         client
