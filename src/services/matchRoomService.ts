@@ -94,6 +94,19 @@ function metadataString(metadata: JsonRecord, key: string) {
   return typeof value === "string" && value.length ? value : null;
 }
 
+function roomIsExpired(room: MatchRoom) {
+  return Boolean(room.expires_at && new Date(room.expires_at).getTime() <= Date.now());
+}
+
+function assertRoomCanBeJoined(room: MatchRoom) {
+  if (room.status !== "open") {
+    throw new AppError("This room is not open for joining.", 409, "MATCH_ROOM_NOT_JOINABLE");
+  }
+  if (roomIsExpired(room)) {
+    throw new AppError("This room has expired. Ask the creator to post a new challenge.", 409, "MATCH_ROOM_EXPIRED");
+  }
+}
+
 function creatorTrustScore(profile: Awaited<ReturnType<typeof profileQueries.findTrustSummaryByUserId>>) {
   if (!profile) return 1000;
   const score =
@@ -411,9 +424,7 @@ export const matchRoomService = {
 
       const room = await matchRoomQueries.findByIdForUpdate(challenge.match_room_id, client);
       if (!room) throw new AppError("Challenge room was not found.", 404, "MATCH_ROOM_NOT_FOUND");
-      if (room.status !== "open") {
-        throw new AppError("This challenge is no longer open.", 409, "CHALLENGE_NOT_OPEN");
-      }
+      assertRoomCanBeJoined(room);
 
       const existing = await matchRoomQueries.findParticipant(room.id, actor.id, client);
       if (existing?.participant_status === "joined") {
@@ -723,9 +734,7 @@ export const matchRoomService = {
 
       const room = await matchRoomQueries.findByCodeForUpdate(roomCode, client);
       if (!room) throw new AppError("Match room was not found.", 404, "MATCH_ROOM_NOT_FOUND");
-      if (room.status !== "open") {
-        throw new AppError("This room is not open for joining.", 409, "MATCH_ROOM_NOT_JOINABLE");
-      }
+      assertRoomCanBeJoined(room);
       if (room.created_by_user_id === actor.id) {
         throw new AppError("Room creator cannot join their own room as opponent.", 409, "CREATOR_CANNOT_JOIN");
       }

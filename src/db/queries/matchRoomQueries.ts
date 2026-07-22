@@ -121,8 +121,15 @@ export const matchRoomQueries = {
     const result = await db.query<{ status: MatchRoomStatus; count: string }>(
       `SELECT mr.status, COUNT(*) AS count
        FROM match_rooms mr
-       WHERE mr.status = ANY($1::match_room_status[])
+       WHERE (
+          mr.status = ANY($1::match_room_status[])
           OR (mr.created_by_user_id = $2 AND mr.status = 'draft')
+       )
+       AND (
+         mr.status <> 'open'
+         OR mr.expires_at IS NULL
+         OR mr.expires_at > NOW()
+       )
        GROUP BY mr.status`,
       [visibleStatuses, actorUserId]
     );
@@ -162,8 +169,15 @@ export const matchRoomQueries = {
        LEFT JOIN match_participants mp
          ON mp.match_room_id = mr.id
         AND mp.participant_status = 'joined'
-       WHERE mr.status = ANY($1::match_room_status[])
+       WHERE (
+          mr.status = ANY($1::match_room_status[])
           OR (mr.created_by_user_id = $2 AND mr.status = 'draft')
+       )
+       AND (
+         mr.status <> 'open'
+         OR mr.expires_at IS NULL
+         OR mr.expires_at > NOW()
+       )
        GROUP BY mr.id, g.slug, g.name, r.slug, r.title
        ORDER BY
          CASE mr.status
@@ -226,6 +240,7 @@ export const matchRoomQueries = {
         AND joined_participants.participant_status = 'joined'
        WHERE mr.status = 'open'
          AND mr.created_by_user_id <> $1
+         AND (mr.expires_at IS NULL OR mr.expires_at > NOW())
          AND NOT EXISTS (
            SELECT 1
            FROM match_participants own_participant
@@ -286,6 +301,11 @@ export const matchRoomQueries = {
          )
        )
        AND mr.status = ANY($2::match_room_status[])
+       AND (
+         mr.status <> 'open'
+         OR mr.expires_at IS NULL
+         OR mr.expires_at > NOW()
+       )
        GROUP BY mr.id, g.slug, g.name, r.slug, r.title
        ORDER BY
          CASE mr.status
@@ -380,8 +400,30 @@ export const matchRoomQueries = {
        LEFT JOIN match_participants mp
          ON mp.match_room_id = mr.id
         AND mp.participant_status = 'joined'
-       WHERE mr.status = ANY($1::match_room_status[])
+       WHERE (
+          mr.status = ANY($1::match_room_status[])
           OR ($2::text IS NOT NULL AND $3::boolean AND mr.created_by_user_id = $2 AND mr.status = 'draft')
+       )
+       AND (
+         mr.status <> 'open'
+         OR mr.expires_at IS NULL
+         OR mr.expires_at > NOW()
+         OR (
+           $3::boolean
+           AND mr.expires_at <= NOW()
+           AND mr.metadata->>'product_surface' = 'challenge_marketplace'
+           AND (
+             mr.created_by_user_id = $2
+             OR EXISTS (
+               SELECT 1
+               FROM match_participants own_expired_participant
+               WHERE own_expired_participant.match_room_id = mr.id
+                 AND own_expired_participant.user_id = $2
+                 AND own_expired_participant.participant_status = 'joined'
+             )
+           )
+         )
+       )
        GROUP BY mr.id
        ORDER BY mr.created_at DESC
        LIMIT 50`,
@@ -426,8 +468,30 @@ export const matchRoomQueries = {
        LEFT JOIN match_participants mp
          ON mp.match_room_id = mr.id
         AND mp.participant_status = 'joined'
-       WHERE mr.status = ANY($1::match_room_status[])
+       WHERE (
+          mr.status = ANY($1::match_room_status[])
           OR ($2::text IS NOT NULL AND $3::boolean AND mr.created_by_user_id = $2 AND mr.status = 'draft')
+       )
+       AND (
+         mr.status <> 'open'
+         OR mr.expires_at IS NULL
+         OR mr.expires_at > NOW()
+         OR (
+           $3::boolean
+           AND mr.expires_at <= NOW()
+           AND mr.metadata->>'product_surface' = 'challenge_marketplace'
+           AND (
+             mr.created_by_user_id = $2
+             OR EXISTS (
+               SELECT 1
+               FROM match_participants own_expired_participant
+               WHERE own_expired_participant.match_room_id = mr.id
+                 AND own_expired_participant.user_id = $2
+                 AND own_expired_participant.participant_status = 'joined'
+             )
+           )
+         )
+       )
        GROUP BY mr.id, g.slug, g.name, r.slug, r.title
        ORDER BY mr.created_at DESC
        LIMIT 50`,
@@ -443,6 +507,7 @@ export const matchRoomQueries = {
   ): Promise<MatchRoomListPage> => {
     const visibleStatuses = input.status ? [input.status] : defaultVisibleRoomStatuses;
     const includeOwnDrafts = !input.status || input.status === "draft";
+    const includeExpiredHistory = !input.status;
     const decodedCursor = decodeCursor(input.cursor);
     const limit = Math.min(Math.max(input.limit ?? 24, 1), 50);
     const result = await db.query<MatchRoomListRow>(
@@ -477,6 +542,26 @@ export const matchRoomQueries = {
           OR ($2::text IS NOT NULL AND $3::boolean AND mr.created_by_user_id = $2 AND mr.status = 'draft')
        )
        AND (
+          mr.status <> 'open'
+          OR mr.expires_at IS NULL
+          OR mr.expires_at > NOW()
+          OR (
+            $7::boolean
+            AND mr.expires_at <= NOW()
+            AND mr.metadata->>'product_surface' = 'challenge_marketplace'
+            AND (
+              mr.created_by_user_id = $2
+              OR EXISTS (
+                SELECT 1
+                FROM match_participants own_expired_participant
+                WHERE own_expired_participant.match_room_id = mr.id
+                  AND own_expired_participant.user_id = $2
+                  AND own_expired_participant.participant_status = 'joined'
+              )
+            )
+          )
+       )
+       AND (
           $4::timestamptz IS NULL
           OR (mr.created_at, mr.id) < ($4::timestamptz, $5::uuid)
        )
@@ -489,7 +574,8 @@ export const matchRoomQueries = {
         includeOwnDrafts,
         decodedCursor?.created_at ?? null,
         decodedCursor?.id ?? null,
-        limit + 1
+        limit + 1,
+        includeExpiredHistory
       ]
     );
 
@@ -505,8 +591,15 @@ export const matchRoomQueries = {
     const result = await db.query<{ status: MatchRoomStatus; count: string }>(
       `SELECT mr.status, COUNT(*) AS count
        FROM match_rooms mr
-       WHERE mr.status = ANY($1::match_room_status[])
+       WHERE (
+          mr.status = ANY($1::match_room_status[])
           OR ($2::text IS NOT NULL AND mr.created_by_user_id = $2 AND mr.status = 'draft')
+       )
+       AND (
+         mr.status <> 'open'
+         OR mr.expires_at IS NULL
+         OR mr.expires_at > NOW()
+       )
        GROUP BY mr.status`,
       [defaultVisibleRoomStatuses, actorUserId ?? null]
     );
