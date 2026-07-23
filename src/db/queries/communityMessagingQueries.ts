@@ -134,6 +134,8 @@ export type ChatChannel = {
   membership_notification_level?: ChatNotificationLevel | null;
   membership_dm_notification_level?: ChatNotificationLevel | null;
   membership_push_enabled?: boolean | null;
+  membership_browser_push_enabled?: boolean | null;
+  membership_mobile_push_enabled?: boolean | null;
   dm_peer_user_id?: string | null;
   dm_peer_username?: string | null;
   dm_peer_display_name?: string | null;
@@ -153,6 +155,8 @@ export type ChatMembership = {
   notification_level: ChatNotificationLevel;
   dm_notification_level: ChatNotificationLevel;
   push_enabled: boolean;
+  browser_push_enabled: boolean;
+  mobile_push_enabled: boolean;
   metadata: JsonRecord;
   joined_at: string;
   left_at: string | null;
@@ -365,6 +369,10 @@ export type ChatPushRecipient = ChatPushSubscription & {
   notification_user_id: string;
 };
 
+export type ChatMobilePushRecipient = {
+  user_id: string;
+};
+
 export const communityMessagingQueries = {
   findChannelBySlug: async (slug: string, db: Queryable = dbPool): Promise<ChatChannel | null> => {
     const result = await db.query<ChatChannel>(
@@ -404,7 +412,9 @@ export const communityMessagingQueries = {
          m.last_seen_at AS membership_last_seen_at,
          m.notification_level AS membership_notification_level,
          m.dm_notification_level AS membership_dm_notification_level,
-         m.push_enabled AS membership_push_enabled
+         (m.push_enabled OR m.browser_push_enabled OR m.mobile_push_enabled) AS membership_push_enabled,
+         m.browser_push_enabled AS membership_browser_push_enabled,
+         m.mobile_push_enabled AS membership_mobile_push_enabled
        FROM chat_channels c
        LEFT JOIN chat_memberships m
          ON m.channel_id = c.id
@@ -507,7 +517,9 @@ export const communityMessagingQueries = {
            m.last_seen_at AS membership_last_seen_at,
            m.notification_level AS membership_notification_level,
            m.dm_notification_level AS membership_dm_notification_level,
-           m.push_enabled AS membership_push_enabled
+           (m.push_enabled OR m.browser_push_enabled OR m.mobile_push_enabled) AS membership_push_enabled,
+           m.browser_push_enabled AS membership_browser_push_enabled,
+           m.mobile_push_enabled AS membership_mobile_push_enabled
          FROM chat_channels c
          LEFT JOIN chat_memberships m
            ON m.channel_id = c.id
@@ -662,6 +674,8 @@ export const communityMessagingQueries = {
       notificationLevel: ChatNotificationLevel;
       dmNotificationLevel?: ChatNotificationLevel;
       pushEnabled: boolean;
+      browserPushEnabled?: boolean;
+      mobilePushEnabled?: boolean;
     },
     db: Queryable = dbPool
   ): Promise<ChatMembership> => {
@@ -671,16 +685,28 @@ export const communityMessagingQueries = {
          user_id,
          notification_level,
          dm_notification_level,
-         push_enabled
+         push_enabled,
+         browser_push_enabled,
+         mobile_push_enabled
        )
-       VALUES ($1, $2, $3, COALESCE($4, $3), $5)
+       VALUES ($1, $2, $3, COALESCE($4, $3), $5, COALESCE($6, false), COALESCE($7, false))
        ON CONFLICT (channel_id, user_id) DO UPDATE
          SET notification_level = EXCLUDED.notification_level,
              dm_notification_level = EXCLUDED.dm_notification_level,
              push_enabled = EXCLUDED.push_enabled,
+             browser_push_enabled = COALESCE($6, chat_memberships.browser_push_enabled),
+             mobile_push_enabled = COALESCE($7, chat_memberships.mobile_push_enabled),
              updated_at = NOW()
        RETURNING *`,
-      [input.channelId, input.userId, input.notificationLevel, input.dmNotificationLevel ?? null, input.pushEnabled]
+      [
+        input.channelId,
+        input.userId,
+        input.notificationLevel,
+        input.dmNotificationLevel ?? null,
+        input.pushEnabled,
+        input.browserPushEnabled ?? null,
+        input.mobilePushEnabled ?? null
+      ]
     );
 
     const row = result.rows[0];
@@ -1939,10 +1965,12 @@ export const communityMessagingQueries = {
            m.role AS membership_role,
            m.muted_until AS membership_muted_until,
            m.last_read_at AS membership_last_read_at,
-           m.last_seen_at AS membership_last_seen_at,
-           m.notification_level AS membership_notification_level,
-           m.dm_notification_level AS membership_dm_notification_level,
-           m.push_enabled AS membership_push_enabled
+         m.last_seen_at AS membership_last_seen_at,
+         m.notification_level AS membership_notification_level,
+         m.dm_notification_level AS membership_dm_notification_level,
+           (m.push_enabled OR m.browser_push_enabled OR m.mobile_push_enabled) AS membership_push_enabled,
+           m.browser_push_enabled AS membership_browser_push_enabled,
+           m.mobile_push_enabled AS membership_mobile_push_enabled
          FROM chat_channels c
          LEFT JOIN chat_memberships m
            ON m.channel_id = c.id
@@ -2610,7 +2638,7 @@ export const communityMessagingQueries = {
         AND ps.enabled = true
        WHERE membership.channel_id = $1
          AND membership.status = 'active'
-         AND membership.push_enabled = true
+         AND membership.browser_push_enabled = true
          AND membership.user_id <> $2
          AND (
            CASE WHEN $3 = 'dm'
@@ -2629,6 +2657,62 @@ export const communityMessagingQueries = {
          )
        ORDER BY ps.updated_at DESC`,
       [input.channelId, input.senderUserId, input.channelType, input.mentionedUserIds]
+    );
+    return result.rows;
+  },
+
+  listMobilePushRecipientsForMessage: async (
+    input: {
+      channelId: string;
+      channelType: ChatChannelType;
+      senderUserId: string;
+      mentionedUserIds: string[];
+      activeChannelSuppressionSeconds: number;
+    },
+    db: Queryable = dbPool
+  ): Promise<ChatMobilePushRecipient[]> => {
+    const result = await db.query<ChatMobilePushRecipient>(
+      `SELECT DISTINCT membership.user_id
+       FROM chat_memberships membership
+       INNER JOIN mobile_push_devices device
+         ON device.user_id = membership.user_id
+        AND device.enabled = true
+       LEFT JOIN chat_presence active_presence
+         ON active_presence.channel_id = membership.channel_id
+        AND active_presence.user_id = membership.user_id
+        AND active_presence.last_seen_at >= NOW() - ($5::int * INTERVAL '1 second')
+       WHERE membership.channel_id = $1
+         AND membership.status = 'active'
+         AND membership.mobile_push_enabled = true
+         AND membership.user_id <> $2
+         AND active_presence.user_id IS NULL
+         AND (
+           membership.last_seen_at IS NULL
+           OR membership.last_seen_at < NOW() - ($5::int * INTERVAL '1 second')
+         )
+         AND (
+           CASE WHEN $3 = 'dm'
+             THEN membership.dm_notification_level
+             ELSE membership.notification_level
+           END
+         ) <> 'none'
+         AND (
+           (
+             CASE WHEN $3 = 'dm'
+               THEN membership.dm_notification_level
+               ELSE membership.notification_level
+             END
+           ) = 'all'
+           OR membership.user_id = ANY($4::text[])
+         )
+       ORDER BY membership.user_id`,
+      [
+        input.channelId,
+        input.senderUserId,
+        input.channelType,
+        input.mentionedUserIds,
+        Math.max(0, Math.floor(input.activeChannelSuppressionSeconds))
+      ]
     );
     return result.rows;
   },

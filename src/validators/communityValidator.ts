@@ -217,7 +217,9 @@ export const muteChatMemberSchema = z.object({
 export const updateChatNotificationControlsSchema = z.object({
   notification_level: z.enum(["all", "mentions", "none"]),
   dm_notification_level: z.enum(["all", "mentions", "none"]).optional(),
-  push_enabled: z.coerce.boolean().default(false)
+  push_enabled: z.coerce.boolean().optional(),
+  browser_push_enabled: z.coerce.boolean().optional(),
+  mobile_push_enabled: z.coerce.boolean().optional()
 });
 
 export const updateChatChannelControlsSchema = z.object({

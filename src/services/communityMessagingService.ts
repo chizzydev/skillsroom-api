@@ -16,6 +16,7 @@ import { AppError } from "../utils/AppError.js";
 import { normalizeUsername } from "../utils/identity.js";
 import { logger } from "../utils/logger.js";
 import { mediaDeliveryMetadata } from "../utils/mediaDelivery.js";
+import { chatMobilePushNotificationService } from "./chatMobilePushNotificationService.js";
 import { chatPushNotificationService } from "./chatPushNotificationService.js";
 import { chatMediaStorageService } from "./chatMediaStorageService.js";
 import { realtimeEventService } from "./realtimeEventService.js";
@@ -834,6 +835,8 @@ async function requireChannelAccess(
         notification_level: channel.membership_notification_level ?? "all",
         dm_notification_level: channel.membership_dm_notification_level ?? "all",
         push_enabled: channel.membership_push_enabled ?? true,
+        browser_push_enabled: channel.membership_browser_push_enabled ?? channel.membership_push_enabled ?? true,
+        mobile_push_enabled: channel.membership_mobile_push_enabled ?? channel.membership_push_enabled ?? true,
         metadata: {},
         joined_at: channel.created_at,
         left_at: null,
@@ -1379,7 +1382,9 @@ export const communityMessagingService = {
         controls: {
           notification_level: membership?.notification_level ?? "all",
           dm_notification_level: membership?.dm_notification_level ?? "all",
-          push_enabled: membership?.push_enabled ?? false,
+          push_enabled: Boolean(membership?.push_enabled || membership?.browser_push_enabled || membership?.mobile_push_enabled),
+          browser_push_enabled: membership?.browser_push_enabled ?? membership?.push_enabled ?? false,
+          mobile_push_enabled: membership?.mobile_push_enabled ?? membership?.push_enabled ?? false,
           slow_mode_seconds: channel.slow_mode_seconds ?? 0,
           lockdown_until: channel.lockdown_until,
           lockdown_reason: channel.lockdown_reason,
@@ -1394,7 +1399,13 @@ export const communityMessagingService = {
   updateChannelNotificationControls: async (
     actor: AuthenticatedUser,
     channelIdOrSlug: string,
-    input: { notificationLevel: "all" | "mentions" | "none"; dmNotificationLevel?: "all" | "mentions" | "none"; pushEnabled: boolean }
+    input: {
+      notificationLevel: "all" | "mentions" | "none";
+      dmNotificationLevel?: "all" | "mentions" | "none";
+      pushEnabled?: boolean;
+      browserPushEnabled?: boolean;
+      mobilePushEnabled?: boolean;
+    }
   ) => {
     const client = await dbPool.connect();
     try {
@@ -1406,7 +1417,9 @@ export const communityMessagingService = {
           userId: actor.id,
           notificationLevel: input.notificationLevel,
           dmNotificationLevel: input.dmNotificationLevel ?? input.notificationLevel,
-          pushEnabled: input.pushEnabled
+          pushEnabled: Boolean(input.pushEnabled ?? input.browserPushEnabled ?? input.mobilePushEnabled ?? false),
+          browserPushEnabled: input.browserPushEnabled ?? input.pushEnabled,
+          mobilePushEnabled: input.mobilePushEnabled ?? input.pushEnabled
         },
         client
       );
@@ -2213,6 +2226,17 @@ export const communityMessagingService = {
         mentionedUserIds
       }).catch((pushError) => {
         logger.warn({ err: pushError, channelId: channel.id, messageId: message.id }, "Chat push notification delivery failed.");
+      });
+      void chatMobilePushNotificationService.deliverMessage({
+        channel,
+        messageId: message.id,
+        senderUserId: actor.id,
+        senderLabel: publicMessage.sender_label,
+        body: publicMessage.body,
+        hasAttachments: attachmentIds.length > 0,
+        mentionedUserIds
+      }).catch((pushError) => {
+        logger.warn({ err: pushError, channelId: channel.id, messageId: message.id }, "Chat mobile push notification delivery failed.");
       });
       return { channel, message: publicMessage };
     } catch (error) {

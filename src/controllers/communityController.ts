@@ -128,7 +128,9 @@ export const communityController = {
       {
         notificationLevel: req.body.notification_level,
         dmNotificationLevel: req.body.dm_notification_level,
-        pushEnabled: req.body.push_enabled
+        pushEnabled: req.body.push_enabled,
+        browserPushEnabled: req.body.browser_push_enabled,
+        mobilePushEnabled: req.body.mobile_push_enabled
       }
     )));
   },
