@@ -96,6 +96,10 @@ function resultResponseActionUrl(matchRoomId: string) {
   return `/matches/${encodeURIComponent(matchRoomId)}#result-response`;
 }
 
+function resultProofRequestActionUrl(matchRoomId: string) {
+  return `/matches/${encodeURIComponent(matchRoomId)}#result-proof-request`;
+}
+
 function responseDueLabel(value?: string | null) {
   if (!value) return `${RESULT_RESPONSE_WINDOW_HOURS} hours`;
   return new Date(value).toLocaleString("en-NG", {
@@ -853,7 +857,7 @@ export const resultReviewService = {
             actorUserId: input.actor.id,
             title: "Skillsroom needs more proof",
             body: `Add the requested result proof by ${responseDueLabel(proofRequest.due_at)} so the review can keep moving.`,
-            actionUrl: resultActionUrl(room.id),
+            actionUrl: resultProofRequestActionUrl(room.id),
             notificationType: "match_result_more_proof_requested",
             matchRoomId: room.id,
             metadata: {

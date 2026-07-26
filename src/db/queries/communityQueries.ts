@@ -420,6 +420,7 @@ export const communityQueries = {
     userId: string,
     input: {
       inAppEnabled: boolean;
+      inAppSoundEnabled: boolean;
       emailEnabled: boolean;
       smsEnabled: boolean;
       roomInvitesEnabled: boolean;
@@ -432,15 +433,17 @@ export const communityQueries = {
       `INSERT INTO notification_preferences (
          user_id,
          in_app_enabled,
+         in_app_sound_enabled,
          email_enabled,
          sms_enabled,
          room_invites_enabled,
          match_updates_enabled,
          marketing_enabled
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        ON CONFLICT (user_id) DO UPDATE
          SET in_app_enabled = EXCLUDED.in_app_enabled,
+             in_app_sound_enabled = EXCLUDED.in_app_sound_enabled,
              email_enabled = EXCLUDED.email_enabled,
              sms_enabled = EXCLUDED.sms_enabled,
              room_invites_enabled = EXCLUDED.room_invites_enabled,
@@ -451,6 +454,7 @@ export const communityQueries = {
       [
         userId,
         input.inAppEnabled,
+        input.inAppSoundEnabled,
         input.emailEnabled,
         input.smsEnabled,
         input.roomInvitesEnabled,

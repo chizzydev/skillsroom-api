@@ -1092,6 +1092,7 @@ export const communityService = {
     actor: AuthenticatedUser,
     input: {
       inAppEnabled: boolean;
+      inAppSoundEnabled: boolean;
       emailEnabled: boolean;
       smsEnabled: boolean;
       roomInvitesEnabled: boolean;

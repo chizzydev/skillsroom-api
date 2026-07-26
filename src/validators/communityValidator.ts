@@ -314,6 +314,7 @@ export const notificationParamsSchema = z.object({
 
 export const updateNotificationPreferencesSchema = z.object({
   in_app_enabled: z.coerce.boolean().default(true),
+  in_app_sound_enabled: z.coerce.boolean().default(true),
   email_enabled: z.coerce.boolean().default(false),
   sms_enabled: z.coerce.boolean().default(false),
   room_invites_enabled: z.coerce.boolean().default(true),

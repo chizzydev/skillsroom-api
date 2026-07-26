@@ -70,6 +70,7 @@ describe("communityValidator", () => {
   it("normalizes boolean preference inputs", () => {
     const parsed = updateNotificationPreferencesSchema.parse({
       in_app_enabled: "true",
+      in_app_sound_enabled: false,
       email_enabled: "false",
       sms_enabled: false,
       room_invites_enabled: true,
@@ -78,6 +79,7 @@ describe("communityValidator", () => {
     });
 
     expect(parsed.in_app_enabled).toBe(true);
+    expect(parsed.in_app_sound_enabled).toBe(false);
   });
 
   it("rejects invalid invite responses", () => {

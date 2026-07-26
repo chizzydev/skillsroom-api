@@ -785,6 +785,7 @@ export const communityController = {
   updatePreferences: async (req: Request, res: Response) => {
     const preferences = await communityService.updatePreferences(requireUser(req), {
       inAppEnabled: req.body.in_app_enabled,
+      inAppSoundEnabled: req.body.in_app_sound_enabled,
       emailEnabled: req.body.email_enabled,
       smsEnabled: req.body.sms_enabled,
       roomInvitesEnabled: req.body.room_invites_enabled,

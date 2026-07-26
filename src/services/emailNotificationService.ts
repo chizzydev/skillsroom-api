@@ -10,10 +10,36 @@ const resend = env.RESEND_API_KEY ? new Resend(env.RESEND_API_KEY) : null;
 
 export type EmailNotificationPayload = Pick<UserNotification, "user_id" | "title" | "body" | "action_url" | "notification_type">;
 
-function isNotificationTypeAllowed(notificationType: string, preferences: NotificationPreference) {
+const highPriorityEmailNotificationTypes = new Set([
+  "chat_dm_request",
+  "match_payout_queued",
+  "match_refund_queued",
+  "match_result_more_proof_requested",
+  "match_result_response_required",
+  "match_result_response_reminder",
+  "platform_announcement",
+  "room_invite",
+  "tournament_announcement",
+  "tournament_check_in",
+  "tournament_host_access_granted",
+  "tournament_match_ready",
+  "tournament_payout_queued",
+  "tournament_refund_queued",
+  "tournament_registration",
+  "tournament_wallet_refund"
+]);
+
+export function isHighPriorityEmailNotificationType(notificationType: string) {
+  if (highPriorityEmailNotificationTypes.has(notificationType)) return true;
+  if (notificationType.startsWith("marketing")) return true;
+  return false;
+}
+
+export function isNotificationTypeAllowedForEmail(notificationType: string, preferences: NotificationPreference) {
   if (!preferences.email_enabled) return false;
-  if (notificationType.startsWith("room_invite")) return preferences.room_invites_enabled;
-  if (notificationType.startsWith("platform_announcement")) return true;
+  if (!isHighPriorityEmailNotificationType(notificationType)) return false;
+  if (notificationType === "room_invite") return preferences.room_invites_enabled;
+  if (notificationType === "platform_announcement" || notificationType === "tournament_announcement") return true;
   if (notificationType.startsWith("marketing")) return preferences.marketing_enabled;
   return preferences.match_updates_enabled;
 }
@@ -46,7 +72,7 @@ async function deliverNotificationEmail(notification: EmailNotificationPayload) 
   ]);
 
   if (!user?.email) return;
-  if (!isNotificationTypeAllowed(notification.notification_type, preferences)) return;
+  if (!isNotificationTypeAllowedForEmail(notification.notification_type, preferences)) return;
 
   await resend.emails.send({
     from: env.RESEND_FROM_EMAIL,
@@ -58,24 +84,27 @@ async function deliverNotificationEmail(notification: EmailNotificationPayload) 
 }
 
 export function scheduleNotificationEmails(notifications: UserNotification[]) {
-  if (!notifications.length || !emailNotificationsConfigured()) return;
-  void enqueueNotificationEmailBatch(notifications).catch((error) => {
+  const emailWorthyNotifications = notifications.filter((notification) => isHighPriorityEmailNotificationType(notification.notification_type));
+  if (!emailWorthyNotifications.length || !emailNotificationsConfigured()) return;
+  void enqueueNotificationEmailBatch(emailWorthyNotifications).catch((error) => {
     logger.warn({ err: error }, "Notification email job enqueue failed.");
   });
 }
 
 export function scheduleNotificationEmailPayloads(notifications: EmailNotificationPayload[]) {
-  if (!notifications.length || !emailNotificationsConfigured()) return;
-  void enqueueNotificationEmailBatch(notifications).catch((error) => {
+  const emailWorthyNotifications = notifications.filter((notification) => isHighPriorityEmailNotificationType(notification.notification_type));
+  if (!emailWorthyNotifications.length || !emailNotificationsConfigured()) return;
+  void enqueueNotificationEmailBatch(emailWorthyNotifications).catch((error) => {
     logger.warn({ err: error }, "Notification email job enqueue failed.");
   });
 }
 
 export async function enqueueNotificationEmailBatch(notifications: EmailNotificationPayload[]) {
-  if (!notifications.length || !emailNotificationsConfigured()) return null;
+  const emailWorthyNotifications = notifications.filter((notification) => isHighPriorityEmailNotificationType(notification.notification_type));
+  if (!emailWorthyNotifications.length || !emailNotificationsConfigured()) return null;
   return internalJobQueries.enqueue({
     kind: "notification.email_batch",
-    payload: { notifications },
+    payload: { notifications: emailWorthyNotifications },
     priority: 80,
     maxAttempts: 3
   });
