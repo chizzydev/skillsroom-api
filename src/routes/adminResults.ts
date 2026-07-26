@@ -7,6 +7,7 @@ import { validateRequest } from "../middleware/validateRequest.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import {
   listResultClaimsQuerySchema,
+  requestMoreResultProofSchema,
   resultClaimParamsSchema,
   reviewResultClaimSchema
 } from "../validators/resultValidator.js";
@@ -28,4 +29,13 @@ adminResultsRouter.post(
   requireAdminStepUp,
   validateRequest({ params: resultClaimParamsSchema, body: reviewResultClaimSchema }),
   asyncHandler(resultController.review)
+);
+
+adminResultsRouter.post(
+  "/claims/:id/proof-requests",
+  requireAuth,
+  requireRole("moderator"),
+  requireAdminStepUp,
+  validateRequest({ params: resultClaimParamsSchema, body: requestMoreResultProofSchema }),
+  asyncHandler(resultController.requestMoreProof)
 );

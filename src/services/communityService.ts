@@ -1661,7 +1661,7 @@ export const communityService = {
       if (!approvedClaim) throw new AppError("Approved match result was not found.", 404, "MATCH_WINNER_NOT_FOUND");
 
       const approvingReview = reviews
-        .filter((item) => item.result_claim_id === approvedClaim.id && item.decision === "approve_claim")
+        .filter((item) => item.result_claim_id === approvedClaim.id && ["approve_claim", "approve_disputed_claim", "proof_request_timeout_awarded"].includes(item.decision))
         .sort((left, right) => new Date(right.created_at).getTime() - new Date(left.created_at).getTime())[0] ?? null;
 
       const winnerParticipant = participants.find((item) => item.id === approvedClaim.claimed_winner_participant_id);

@@ -76,10 +76,14 @@ export type ResultClaimStatus =
   | "admin_rejected"
   | "withdrawn";
 export type ResultResponseType = "agree" | "dispute";
+export type ResultProofRequestTarget = "claimant" | "opponent" | "both";
+export type ResultProofRequestStatus = "pending" | "responded" | "overdue" | "cancelled";
 export type ResultReviewDecision =
   | "approve_claim"
+  | "approve_disputed_claim"
   | "approve_no_response"
   | "opponent_timeout_awarded"
+  | "proof_request_timeout_awarded"
   | "reject_claim"
   | "mark_disputed"
   | "void_match";
@@ -675,6 +679,7 @@ export type MatchEvidenceItem = {
   id: string;
   match_room_id: string;
   result_claim_id: string | null;
+  proof_request_id: string | null;
   submitted_by_user_id: string;
   participant_id: string | null;
   evidence_type: EvidenceItemType;
@@ -682,6 +687,29 @@ export type MatchEvidenceItem = {
   title: string;
   notes: string | null;
   metadata: JsonRecord;
+  created_at: string;
+};
+
+export type MatchResultProofRequest = {
+  id: string;
+  match_room_id: string;
+  result_claim_id: string;
+  requested_by_user_id: string;
+  target: ResultProofRequestTarget;
+  message: string;
+  due_at: string;
+  status: ResultProofRequestStatus;
+  created_at: string;
+  updated_at: string;
+};
+
+export type MatchResultProofRequestResponse = {
+  id: string;
+  proof_request_id: string;
+  result_claim_id: string;
+  responder_participant_id: string;
+  responder_user_id: string;
+  note: string | null;
   created_at: string;
 };
 

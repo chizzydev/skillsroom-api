@@ -18,7 +18,13 @@ import {
 } from "../validators/matchRoomValidator.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { payRoomWithBalanceSchema, submitManualFundingSchema } from "../validators/fundingValidator.js";
-import { respondToResultClaimSchema, resultClaimParamsSchema, submitResultClaimSchema } from "../validators/resultValidator.js";
+import {
+  respondToResultClaimSchema,
+  respondToResultProofRequestSchema,
+  resultClaimParamsSchema,
+  resultProofRequestParamsSchema,
+  submitResultClaimSchema
+} from "../validators/resultValidator.js";
 
 export const matchRoomsRouter = Router();
 
@@ -138,6 +144,13 @@ matchRoomsRouter.post(
   requireAuth,
   validateRequest({ params: resultClaimParamsSchema, body: respondToResultClaimSchema }),
   asyncHandler(resultController.respond)
+);
+
+matchRoomsRouter.post(
+  "/result-proof-requests/:id/responses",
+  requireAuth,
+  validateRequest({ params: resultProofRequestParamsSchema, body: respondToResultProofRequestSchema }),
+  asyncHandler(resultController.respondToProofRequest)
 );
 
 matchRoomsRouter.post(

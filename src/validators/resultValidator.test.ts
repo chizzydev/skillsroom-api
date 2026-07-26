@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { respondToResultClaimSchema, submitResultClaimSchema } from "./resultValidator.js";
+import {
+  requestMoreResultProofSchema,
+  respondToResultClaimSchema,
+  respondToResultProofRequestSchema,
+  submitResultClaimSchema
+} from "./resultValidator.js";
 
 const evidenceFileUrl = "/api/evidence-files/evidence-v1_room123_user456_11111111-1111-4111-8111-111111111111.png";
 
@@ -69,5 +74,25 @@ describe("resultValidator", () => {
     });
 
     expect(parsed.response).toBe("dispute");
+  });
+
+  it("accepts a clear admin request for more result proof", () => {
+    const parsed = requestMoreResultProofSchema.parse({
+      target: "both",
+      message: "Upload the final scoreboard with both player names visible."
+    });
+
+    expect(parsed.target).toBe("both");
+  });
+
+  it("requires proof when responding to a proof request", () => {
+    expect(() => respondToResultProofRequestSchema.parse({ note: "I need more time." })).toThrow();
+
+    const parsed = respondToResultProofRequestSchema.parse({
+      note: "Final scoreboard attached.",
+      evidence: [{ evidence_type: "screenshot", uri: evidenceFileUrl, title: "Requested scoreboard" }]
+    });
+
+    expect(parsed.evidence).toHaveLength(1);
   });
 });

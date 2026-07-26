@@ -72,5 +72,32 @@ export const resultController = {
     });
 
     res.json(ok({ claim }));
+  },
+
+  requestMoreProof: async (req: Request, res: Response) => {
+    const proofRequest = await resultReviewService.requestMoreProof({
+      claimId: requiredParam(req.params.id, "id"),
+      actor: requireUser(req),
+      target: req.body.target,
+      message: req.body.message
+    });
+
+    res.status(201).json(ok({ proof_request: proofRequest }));
+  },
+
+  respondToProofRequest: async (req: Request, res: Response) => {
+    const response = await resultReviewService.respondToProofRequest({
+      proofRequestId: requiredParam(req.params.id, "id"),
+      actor: requireUser(req),
+      note: req.body.note,
+      evidence: req.body.evidence.map((item: Record<string, unknown>) => ({
+        evidenceType: item.evidence_type,
+        uri: item.uri,
+        title: item.title,
+        notes: item.notes
+      }))
+    });
+
+    res.status(201).json(ok({ response }));
   }
 };

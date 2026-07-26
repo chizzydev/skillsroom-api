@@ -21,6 +21,7 @@ export type InternalJobKind =
   | "community.feed_item.create"
   | "result_claim.response_reminder"
   | "result_claim.response_due_check"
+  | "result_proof_request.due_check"
   | "ladder.snapshot_refresh";
 
 type RealtimePayload = {
@@ -218,6 +219,13 @@ async function handleResultClaimResponseReminder(payload: JsonRecord) {
   await resultReviewService.sendSubmittedClaimResponseReminder(resultClaimId);
 }
 
+async function handleResultProofRequestDueCheck(payload: JsonRecord) {
+  const proofRequestId = payloadString(payload, "proofRequestId");
+  if (!proofRequestId) throw new Error("Result proof request due job is missing proofRequestId.");
+  const { resultReviewService } = await import("./resultReviewService.js");
+  await resultReviewService.awardOverdueProofRequest(proofRequestId);
+}
+
 async function handleLadderSnapshotRefresh(payload: JsonRecord) {
   const { ladderService } = await import("./ladderService.js");
   await ladderService.refreshClosedWindowScopes({
@@ -255,6 +263,9 @@ async function handleJob(job: InternalJob) {
       return;
     case "result_claim.response_due_check":
       await handleResultClaimResponseDueCheck(job.payload);
+      return;
+    case "result_proof_request.due_check":
+      await handleResultProofRequestDueCheck(job.payload);
       return;
     case "ladder.snapshot_refresh":
       await handleLadderSnapshotRefresh(job.payload);

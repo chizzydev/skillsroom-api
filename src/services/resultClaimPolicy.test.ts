@@ -13,10 +13,31 @@ describe("resultClaimPolicy", () => {
     ).toThrow(AppError);
   });
 
+  it("keeps agreed winner approval locked when the opponent disputes", () => {
+    expect(() =>
+      assertClaimCanBeReviewed({ status: "opponent_disputed", opponent_response_due_at: futureDue }, "approve_claim", now)
+    ).toThrow(AppError);
+  });
+
   it("allows normal winner approval after the opponent agrees", () => {
     expect(() =>
       assertClaimCanBeReviewed({ status: "opponent_agreed", opponent_response_due_at: futureDue }, "approve_claim", now)
     ).not.toThrow();
+  });
+
+  it("allows dispute review approval after the opponent disputes", () => {
+    expect(() =>
+      assertClaimCanBeReviewed({ status: "opponent_disputed", opponent_response_due_at: futureDue }, "approve_disputed_claim", now)
+    ).not.toThrow();
+  });
+
+  it("keeps dispute review approval locked for non-disputed claims", () => {
+    expect(() =>
+      assertClaimCanBeReviewed({ status: "submitted", opponent_response_due_at: futureDue }, "approve_disputed_claim", now)
+    ).toThrow(AppError);
+    expect(() =>
+      assertClaimCanBeReviewed({ status: "opponent_agreed", opponent_response_due_at: futureDue }, "approve_disputed_claim", now)
+    ).toThrow(AppError);
   });
 
   it("keeps no-response approval locked while the 24-hour response window is active", () => {

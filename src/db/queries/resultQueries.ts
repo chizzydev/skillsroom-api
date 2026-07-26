@@ -2,6 +2,8 @@ import { dbPool } from "../../config/db.js";
 import type {
   EvidenceItemType,
   MatchEvidenceItem,
+  MatchResultProofRequest,
+  MatchResultProofRequestResponse,
   MatchResultClaim,
   MatchResultResponse,
   MatchResultReview,
@@ -64,6 +66,7 @@ export const resultQueries = {
     input: {
       matchRoomId: string;
       resultClaimId?: string;
+      proofRequestId?: string;
       submittedByUserId: string;
       participantId?: string;
       evidenceType: EvidenceItemType;
@@ -78,6 +81,7 @@ export const resultQueries = {
       `INSERT INTO match_evidence_items (
          match_room_id,
          result_claim_id,
+         proof_request_id,
          submitted_by_user_id,
          participant_id,
          evidence_type,
@@ -86,11 +90,12 @@ export const resultQueries = {
          notes,
          metadata
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb)
        RETURNING *`,
       [
         input.matchRoomId,
         input.resultClaimId ?? null,
+        input.proofRequestId ?? null,
         input.submittedByUserId,
         input.participantId ?? null,
         input.evidenceType,
@@ -156,6 +161,44 @@ export const resultQueries = {
 
     const row = result.rows[0];
     if (!row) throw new Error("Result claim update failed.");
+    return row;
+  },
+
+  approveClaimWithWinner: async (
+    input: {
+      claimId: string;
+      winnerParticipantId: string;
+      winnerUserId: string;
+      resolvedByUserId: string;
+      resolutionNote?: string;
+      metadata?: Record<string, unknown>;
+    },
+    db: Queryable
+  ): Promise<MatchResultClaim> => {
+    const result = await db.query<MatchResultClaim>(
+      `UPDATE match_result_claims
+       SET status = 'admin_approved',
+           claimed_winner_participant_id = $2,
+           claimed_winner_user_id = $3,
+           resolved_by_user_id = $4,
+           resolved_at = NOW(),
+           resolution_note = COALESCE($5, resolution_note),
+           metadata = metadata || $6::jsonb,
+           updated_at = NOW()
+       WHERE id = $1
+       RETURNING *`,
+      [
+        input.claimId,
+        input.winnerParticipantId,
+        input.winnerUserId,
+        input.resolvedByUserId,
+        input.resolutionNote ?? null,
+        JSON.stringify(input.metadata ?? {})
+      ]
+    );
+
+    const row = result.rows[0];
+    if (!row) throw new Error("Result claim winner update failed.");
     return row;
   },
 
@@ -323,6 +366,110 @@ export const resultQueries = {
        JOIN match_result_claims rc ON rc.id = rv.result_claim_id
        WHERE rc.match_room_id = $1
        ORDER BY rv.created_at ASC`,
+      [matchRoomId]
+    );
+    return result.rows;
+  },
+
+  createProofRequest: async (
+    input: {
+      matchRoomId: string;
+      resultClaimId: string;
+      requestedByUserId: string;
+      target: "claimant" | "opponent" | "both";
+      message: string;
+      dueAt: string;
+    },
+    db: Queryable
+  ): Promise<MatchResultProofRequest> => {
+    const result = await db.query<MatchResultProofRequest>(
+      `INSERT INTO match_result_proof_requests (
+         match_room_id,
+         result_claim_id,
+         requested_by_user_id,
+         target,
+         message,
+         due_at
+       )
+       VALUES ($1, $2, $3, $4, $5, $6)
+       RETURNING *`,
+      [input.matchRoomId, input.resultClaimId, input.requestedByUserId, input.target, input.message, input.dueAt]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Result proof request creation failed.");
+    return row;
+  },
+
+  findProofRequestForUpdate: async (proofRequestId: string, db: Queryable): Promise<MatchResultProofRequest | null> => {
+    const result = await db.query<MatchResultProofRequest>(
+      "SELECT * FROM match_result_proof_requests WHERE id = $1 FOR UPDATE",
+      [proofRequestId]
+    );
+    return result.rows[0] ?? null;
+  },
+
+  updateProofRequestStatus: async (
+    proofRequestId: string,
+    status: "pending" | "responded" | "overdue" | "cancelled",
+    db: Queryable
+  ): Promise<MatchResultProofRequest> => {
+    const result = await db.query<MatchResultProofRequest>(
+      `UPDATE match_result_proof_requests
+       SET status = $2,
+           updated_at = NOW()
+       WHERE id = $1
+       RETURNING *`,
+      [proofRequestId, status]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Result proof request update failed.");
+    return row;
+  },
+
+  createProofRequestResponse: async (
+    input: {
+      proofRequestId: string;
+      resultClaimId: string;
+      responderParticipantId: string;
+      responderUserId: string;
+      note?: string;
+    },
+    db: Queryable
+  ): Promise<MatchResultProofRequestResponse> => {
+    const result = await db.query<MatchResultProofRequestResponse>(
+      `INSERT INTO match_result_proof_request_responses (
+         proof_request_id,
+         result_claim_id,
+         responder_participant_id,
+         responder_user_id,
+         note
+       )
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING *`,
+      [input.proofRequestId, input.resultClaimId, input.responderParticipantId, input.responderUserId, input.note ?? null]
+    );
+    const row = result.rows[0];
+    if (!row) throw new Error("Result proof request response creation failed.");
+    return row;
+  },
+
+  listProofRequestsForRoom: async (matchRoomId: string, db: Queryable = dbPool): Promise<MatchResultProofRequest[]> => {
+    const result = await db.query<MatchResultProofRequest>(
+      `SELECT * FROM match_result_proof_requests
+       WHERE match_room_id = $1
+       ORDER BY created_at ASC`,
+      [matchRoomId]
+    );
+    return result.rows;
+  },
+
+  listProofRequestResponsesForRoom: async (matchRoomId: string, db: Queryable = dbPool): Promise<MatchResultProofRequestResponse[]> => {
+    const result = await db.query<MatchResultProofRequestResponse>(
+      `SELECT prr.*
+       FROM match_result_proof_request_responses prr
+       JOIN match_result_proof_requests pr ON pr.id = prr.proof_request_id
+       WHERE pr.match_room_id = $1
+       ORDER BY prr.created_at ASC`,
       [matchRoomId]
     );
     return result.rows;

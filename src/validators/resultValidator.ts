@@ -42,6 +42,20 @@ export const resultClaimParamsSchema = z.object({
 });
 
 export const reviewResultClaimSchema = z.object({
-  decision: z.enum(["approve_claim", "approve_no_response", "opponent_timeout_awarded", "reject_claim", "mark_disputed", "void_match"]),
+  decision: z.enum(["approve_claim", "approve_disputed_claim", "approve_no_response", "opponent_timeout_awarded", "reject_claim", "mark_disputed", "void_match"]),
   note: z.string().trim().min(2).max(500).optional()
+});
+
+export const requestMoreResultProofSchema = z.object({
+  target: z.enum(["claimant", "opponent", "both"]),
+  message: z.string().trim().min(10).max(800)
+});
+
+export const resultProofRequestParamsSchema = z.object({
+  id: z.string().uuid()
+});
+
+export const respondToResultProofRequestSchema = z.object({
+  note: z.string().trim().min(2).max(500).optional(),
+  evidence: z.array(evidenceItemSchema).min(1).max(6)
 });
