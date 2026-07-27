@@ -13,6 +13,7 @@ type SafeStreamingAccount = Omit<StreamingConnectedAccount, "access_token_encryp
 
 const YOUTUBE_SCOPE = "https://www.googleapis.com/auth/youtube.readonly";
 const TWITCH_SCOPE = "user:read:email";
+const KICK_SCOPE = "user:read channel:read";
 
 function isOperator(actor: AuthenticatedUser) {
   return ["support", "moderator", "admin", "owner"].includes(actor.role);
@@ -32,6 +33,7 @@ function callbackUrl(provider: StreamingProvider, override?: string | null) {
   if (override) return override;
   if (provider === "youtube" && process.env.YOUTUBE_STREAM_REDIRECT_URI) return process.env.YOUTUBE_STREAM_REDIRECT_URI;
   if (provider === "twitch" && process.env.TWITCH_REDIRECT_URI) return process.env.TWITCH_REDIRECT_URI;
+  if (provider === "kick" && process.env.KICK_REDIRECT_URI) return process.env.KICK_REDIRECT_URI;
   return `${publicOrigin()}/api/streaming/oauth/callback`;
 }
 
@@ -43,11 +45,20 @@ function twitchClientSecret() {
   return process.env.TWITCH_CLIENT_SECRET ?? process.env.TWITCH_STREAM_CLIENT_SECRET ?? "";
 }
 
+function kickClientId() {
+  return process.env.KICK_CLIENT_ID ?? process.env.KICK_STREAM_CLIENT_ID ?? "";
+}
+
+function kickClientSecret() {
+  return process.env.KICK_CLIENT_SECRET ?? process.env.KICK_STREAM_CLIENT_SECRET ?? "";
+}
+
 function providerConfigured(provider: StreamingProvider) {
   if (provider === "youtube") {
     return Boolean(process.env.YOUTUBE_STREAM_CLIENT_ID && process.env.YOUTUBE_STREAM_CLIENT_SECRET);
   }
-  return Boolean(twitchClientId() && twitchClientSecret());
+  if (provider === "twitch") return Boolean(twitchClientId() && twitchClientSecret());
+  return Boolean(kickClientId() && kickClientSecret());
 }
 
 function encryptionKey() {
@@ -140,7 +151,19 @@ function validateManualProviderUrl(provider: StreamingProvider, channelUrl: stri
   if (provider === "twitch" && !host.endsWith("twitch.tv")) {
     throw new AppError("Paste a Twitch channel link for Twitch.", 400, "STREAMING_PROVIDER_MISMATCH");
   }
+  if (provider === "kick" && !(host === "kick.com" || host === "www.kick.com" || host === "player.kick.com")) {
+    throw new AppError("Paste a Kick channel link for Kick.", 400, "STREAMING_PROVIDER_MISMATCH");
+  }
   return parsed.toString();
+}
+
+function providerLoginFromUrl(provider: StreamingProvider, channelUrl: string) {
+  const parsed = new URL(channelUrl);
+  const host = parsed.hostname.toLowerCase();
+  const segments = parsed.pathname.split("/").filter(Boolean);
+  if (provider === "twitch" && host.endsWith("twitch.tv")) return segments[0] ?? null;
+  if (provider === "kick" && (host === "kick.com" || host === "www.kick.com" || host === "player.kick.com")) return segments[0] ?? null;
+  return null;
 }
 
 function allowedEmbedParent() {
@@ -154,6 +177,17 @@ function allowedEmbedParent() {
 function twitchEmbedUrl(login: string | null | undefined) {
   if (!login) return null;
   return `https://player.twitch.tv/?channel=${encodeURIComponent(login)}&parent=${encodeURIComponent(allowedEmbedParent())}`;
+}
+
+function kickEmbedUrl(login: string | null | undefined) {
+  if (!login) return null;
+  return `https://player.kick.com/${encodeURIComponent(login)}`;
+}
+
+function pkcePair() {
+  const codeVerifier = crypto.randomBytes(64).toString("base64url");
+  const codeChallenge = crypto.createHash("sha256").update(codeVerifier).digest("base64url");
+  return { codeVerifier, codeChallenge };
 }
 
 async function postForm<T>(url: string, body: URLSearchParams): Promise<T> {
@@ -273,6 +307,79 @@ async function exchangeTwitchCode(code: string, redirectUri?: string | null) {
   };
 }
 
+async function exchangeKickCode(code: string, redirectUri: string | null | undefined, codeVerifier: string | null | undefined) {
+  if (!codeVerifier) {
+    throw new AppError("This Kick connection link has expired. Try again.", 400, "STREAMING_OAUTH_STATE_INVALID");
+  }
+  const token = await postForm<{
+    access_token: string;
+    refresh_token?: string;
+    expires_in?: number;
+    scope?: string;
+  }>(
+    "https://id.kick.com/oauth/token",
+    new URLSearchParams({
+      client_id: kickClientId(),
+      client_secret: kickClientSecret(),
+      code,
+      code_verifier: codeVerifier,
+      grant_type: "authorization_code",
+      redirect_uri: callbackUrl("kick", redirectUri)
+    })
+  );
+
+  const channels = await getJson<{
+    data?: Array<{
+      broadcaster_user_id?: number;
+      slug?: string;
+      banner_picture?: string;
+      channel_description?: string;
+      stream_title?: string;
+      stream?: {
+        is_live?: boolean;
+        thumbnail?: string;
+      };
+    }>;
+  }>(
+    "https://api.kick.com/public/v1/channels",
+    { authorization: `Bearer ${token.access_token}` }
+  );
+  const users = await getJson<{
+    data?: Array<{
+      name?: string;
+      profile_picture?: string;
+      user_id?: number;
+    }>;
+  }>(
+    "https://api.kick.com/public/v1/users",
+    { authorization: `Bearer ${token.access_token}` }
+  );
+
+  const channel = channels.data?.[0];
+  if (!channel?.broadcaster_user_id || !channel.slug) {
+    throw new AppError("No Kick channel was found for this account.", 409, "STREAMING_KICK_CHANNEL_NOT_FOUND");
+  }
+  const user = users.data?.find((item) => item.user_id === channel.broadcaster_user_id) ?? users.data?.[0];
+
+  return {
+    providerAccountId: String(channel.broadcaster_user_id),
+    providerLogin: channel.slug,
+    displayName: user?.name || channel.slug,
+    channelUrl: `https://kick.com/${channel.slug}`,
+    avatarUrl: user?.profile_picture ?? channel.stream?.thumbnail ?? channel.banner_picture ?? null,
+    scopes: token.scope?.split(" ").filter(Boolean) ?? KICK_SCOPE.split(" "),
+    accessToken: token.access_token,
+    refreshToken: token.refresh_token ?? null,
+    tokenExpiresAt: token.expires_in ? new Date(Date.now() + token.expires_in * 1000).toISOString() : null
+  };
+}
+
+async function exchangeStreamingCode(provider: StreamingProvider, code: string, redirectUri: string | null, codeVerifier: string | null) {
+  if (provider === "youtube") return exchangeYoutubeCode(code, redirectUri);
+  if (provider === "twitch") return exchangeTwitchCode(code, redirectUri);
+  return exchangeKickCode(code, redirectUri, codeVerifier);
+}
+
 async function assertTournamentStreamerAccess(actor: AuthenticatedUser, tournamentId: string) {
   if (isOperator(actor)) return;
   const tournament = await tournamentQueries.findById(tournamentId);
@@ -295,27 +402,38 @@ export const streamingAccountService = {
     encryptionKey();
     const normalizedRedirectUri = normalizeOauthRedirectUri(redirectUri) ?? callbackUrl(provider);
     const state = crypto.randomBytes(32).toString("base64url");
+    const pkce = provider === "kick" ? pkcePair() : null;
     await streamingAccountQueries.createOauthState({
       state,
       userId: actor.id,
       provider,
       redirectPath: normalizeRedirectPath(redirectPath),
       redirectUri: normalizedRedirectUri,
+      codeVerifier: pkce?.codeVerifier ?? null,
       expiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString()
     });
 
     const url =
       provider === "youtube"
         ? new URL("https://accounts.google.com/o/oauth2/v2/auth")
-        : new URL("https://id.twitch.tv/oauth2/authorize");
-    url.searchParams.set("client_id", provider === "youtube" ? process.env.YOUTUBE_STREAM_CLIENT_ID ?? "" : twitchClientId());
+        : provider === "twitch"
+          ? new URL("https://id.twitch.tv/oauth2/authorize")
+          : new URL("https://id.kick.com/oauth/authorize");
+    url.searchParams.set(
+      "client_id",
+      provider === "youtube" ? process.env.YOUTUBE_STREAM_CLIENT_ID ?? "" : provider === "twitch" ? twitchClientId() : kickClientId()
+    );
     url.searchParams.set("redirect_uri", normalizedRedirectUri);
     url.searchParams.set("response_type", "code");
-    url.searchParams.set("scope", provider === "youtube" ? YOUTUBE_SCOPE : TWITCH_SCOPE);
+    url.searchParams.set("scope", provider === "youtube" ? YOUTUBE_SCOPE : provider === "twitch" ? TWITCH_SCOPE : KICK_SCOPE);
     url.searchParams.set("state", state);
     if (provider === "youtube") {
       url.searchParams.set("access_type", "offline");
       url.searchParams.set("prompt", "consent");
+    }
+    if (provider === "kick" && pkce) {
+      url.searchParams.set("code_challenge", pkce.codeChallenge);
+      url.searchParams.set("code_challenge_method", "S256");
     }
 
     await securityEventService.record({
@@ -334,7 +452,7 @@ export const streamingAccountService = {
       const oauthState = await streamingAccountQueries.consumeOauthState(state, client);
       if (!oauthState) throw new AppError("This streaming connection link has expired. Try again.", 400, "STREAMING_OAUTH_STATE_INVALID");
       const redirectUri = typeof oauthState.metadata?.redirect_uri === "string" ? oauthState.metadata.redirect_uri : null;
-      const profile = oauthState.provider === "youtube" ? await exchangeYoutubeCode(code, redirectUri) : await exchangeTwitchCode(code, redirectUri);
+      const profile = await exchangeStreamingCode(oauthState.provider, code, redirectUri, oauthState.code_verifier);
       const existing = await streamingAccountQueries.findByProviderAccount(oauthState.provider, profile.providerAccountId, client);
       if (existing && existing.user_id !== oauthState.user_id) {
         throw new AppError("That streaming account is already connected to another Skillsroom user.", 409, "STREAMING_ACCOUNT_ALREADY_LINKED");
@@ -377,7 +495,7 @@ export const streamingAccountService = {
       userId: actor.id,
       provider: input.provider,
       providerAccountId,
-      providerLogin: input.providerLogin ?? null,
+      providerLogin: input.providerLogin ?? providerLoginFromUrl(input.provider, channelUrl),
       displayName: input.displayName,
       channelUrl,
       status: "manual",
@@ -409,10 +527,11 @@ export const streamingAccountService = {
       throw new AppError("Streaming account was not found.", 404, "STREAMING_ACCOUNT_NOT_FOUND");
     }
     if (account.status === "manual" || !account.access_token_encrypted) {
+      const isEmbeddableManualChannel = account.provider === "twitch" || account.provider === "kick";
       const updated = await streamingAccountQueries.updateLiveStatus(account.id, {
         liveStatus: "unknown",
-        liveStreamUrl: account.channel_url,
-        liveEmbedUrl: account.provider === "twitch" ? twitchEmbedUrl(account.provider_login) : null,
+        liveStreamUrl: isEmbeddableManualChannel ? account.channel_url : null,
+        liveEmbedUrl: account.provider === "twitch" ? twitchEmbedUrl(account.provider_login) : account.provider === "kick" ? kickEmbedUrl(account.provider_login) : null,
         metadata: { live_sync: "manual_account" }
       });
       return { account: safeAccount(updated) };
@@ -433,6 +552,24 @@ export const streamingAccountService = {
           liveStreamUrl: item ? `https://www.youtube.com/watch?v=${item.id}` : account.channel_url,
           liveEmbedUrl: item ? `https://www.youtube.com/embed/${item.id}` : null,
           liveTitle: item?.snippet?.title ?? null
+        });
+        return { account: safeAccount(updated) };
+      }
+
+      if (account.provider === "kick") {
+        const live = await getJson<{
+          data?: Array<{ title?: string; channel?: { slug?: string } }>;
+        }>(
+          `https://api.kick.com/public/v1/users/livestreams?user_id=${encodeURIComponent(account.provider_account_id)}`,
+          { authorization: `Bearer ${token}` }
+        );
+        const item = live.data?.[0];
+        const login = item?.channel?.slug ?? account.provider_login;
+        const updated = await streamingAccountQueries.updateLiveStatus(account.id, {
+          liveStatus: item ? "live" : "offline",
+          liveStreamUrl: login ? `https://kick.com/${login}` : account.channel_url,
+          liveEmbedUrl: item ? kickEmbedUrl(login) : null,
+          liveTitle: item?.title ?? null
         });
         return { account: safeAccount(updated) };
       }

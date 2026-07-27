@@ -9,4 +9,11 @@ describe("streaming account service", () => {
     expect(manualStreamingAccountIdentity("youtube", channelUrl, "user-b")).toBe("manual:user-b:@skillsroom");
     expect(manualStreamingAccountIdentity("youtube", channelUrl, "user-a")).toBe(manualStreamingAccountIdentity("youtube", channelUrl, "user-a"));
   });
+
+  it("supports user-scoped manual Kick channel identities", () => {
+    const channelUrl = "https://kick.com/skillsroom";
+
+    expect(manualStreamingAccountIdentity("kick", channelUrl, "user-a")).toBe("manual:user-a:skillsroom");
+    expect(manualStreamingAccountIdentity("kick", channelUrl, "user-b")).toBe("manual:user-b:skillsroom");
+  });
 });

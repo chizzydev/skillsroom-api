@@ -384,6 +384,14 @@ function parseTiktokEmbedUrl(value: URL) {
   return videoId && /^\d+$/.test(videoId) ? `https://www.tiktok.com/embed/v2/${videoId}` : null;
 }
 
+function parseKickEmbedUrl(value: URL) {
+  if (!value.hostname.endsWith("kick.com")) return null;
+  const segments = value.pathname.split("/").filter(Boolean);
+  const username = value.hostname === "player.kick.com" ? segments[0] : firstPathSegment(value);
+  if (!username || ["about", "browse", "categories", "community-guidelines", "privacy-policy", "terms-of-service"].includes(username)) return null;
+  return `https://player.kick.com/${encodeURIComponent(username)}`;
+}
+
 function resolveLivestreamUrls(requestedProvider: CommunityLivestreamProvider | undefined, streamUrl: string) {
   const parsed = new URL(streamUrl);
   const host = parsed.hostname.toLowerCase();
@@ -396,14 +404,14 @@ function resolveLivestreamUrls(requestedProvider: CommunityLivestreamProvider | 
     twitch: ["twitch.tv", "www.twitch.tv", "m.twitch.tv"],
     facebook: ["facebook.com", "www.facebook.com", "m.facebook.com", "fb.watch"],
     tiktok: ["tiktok.com", "www.tiktok.com", "m.tiktok.com", "vt.tiktok.com"],
-    kick: ["kick.com", "www.kick.com"]
+    kick: ["kick.com", "www.kick.com", "player.kick.com"]
   };
 
   const detectedProvider = detectLivestreamProvider(parsed);
   const provider = requestedProvider && requestedProvider !== "generic" ? requestedProvider : detectedProvider;
 
-  if (provider === "generic" || !["youtube", "twitch", "tiktok"].includes(provider)) {
-    throw new AppError("Paste a YouTube, Twitch, or TikTok livestream link.", 400, "COMMUNITY_LIVESTREAM_PROVIDER_UNSUPPORTED");
+  if (provider === "generic" || !["youtube", "twitch", "tiktok", "kick"].includes(provider)) {
+    throw new AppError("Paste a YouTube, Twitch, TikTok, or Kick livestream link.", 400, "COMMUNITY_LIVESTREAM_PROVIDER_UNSUPPORTED");
   }
 
   const allowedHosts = providerHosts[provider as Exclude<CommunityLivestreamProvider, "generic">];
@@ -418,7 +426,9 @@ function resolveLivestreamUrls(requestedProvider: CommunityLivestreamProvider | 
         ? parseTwitchEmbedUrl(parsed)
         : provider === "tiktok"
           ? parseTiktokEmbedUrl(parsed)
-          : null;
+          : provider === "kick"
+            ? parseKickEmbedUrl(parsed)
+            : null;
 
   return {
     provider,

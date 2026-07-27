@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-const streamingProviderSchema = z.enum(["youtube", "twitch"]);
+const streamingProviderSchema = z.enum(["youtube", "twitch", "kick"]);
 
 export const startStreamingOauthSchema = z.object({
   provider: streamingProviderSchema,

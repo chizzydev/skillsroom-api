@@ -175,16 +175,16 @@ describe("communityValidator", () => {
     const tournamentLink = createLivestreamSchema.parse({
       target_type: "tournament",
       tournament_id: "00000000-0000-4000-8000-000000000003",
-      provider: "youtube",
+      provider: "kick",
       title: "Main stream",
-      stream_url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+      stream_url: "https://kick.com/skillsroom"
     });
     const matchLink = livestreamQuerySchema.parse({
       target_type: "match_room",
       match_room_id: "00000000-0000-4000-8000-000000000002"
     });
 
-    expect(tournamentLink.provider).toBe("youtube");
+    expect(tournamentLink.provider).toBe("kick");
     expect(matchLink.target_type).toBe("match_room");
   });
 });
