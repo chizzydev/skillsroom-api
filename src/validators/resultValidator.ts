@@ -42,7 +42,7 @@ export const resultClaimParamsSchema = z.object({
 });
 
 export const reviewResultClaimSchema = z.object({
-  decision: z.enum(["approve_claim", "approve_disputed_claim", "approve_no_response", "opponent_timeout_awarded", "reject_claim", "mark_disputed", "void_match"]),
+  decision: z.enum(["approve_claim", "approve_disputed_claim", "award_opponent_after_dispute_review", "approve_no_response", "opponent_timeout_awarded", "reject_claim", "mark_disputed", "void_match"]),
   note: z.string().trim().min(2).max(500).optional()
 });
 

@@ -36,6 +36,14 @@ export function assertClaimCanBeReviewed(
     );
   }
 
+  if (decision === "award_opponent_after_dispute_review" && claim.status !== "opponent_disputed") {
+    throw new AppError(
+      "Opponent award is available only after a result has been disputed and reviewed.",
+      409,
+      "RESULT_CLAIM_DISPUTE_REVIEW_REQUIRED"
+    );
+  }
+
   if ((decision === "approve_no_response" || decision === "opponent_timeout_awarded") && (claim.status !== "submitted" || !responseWindowExpired)) {
     throw new AppError(
       "No-response approval is available only after the opponent response window has expired.",

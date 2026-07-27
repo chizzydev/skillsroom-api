@@ -250,6 +250,12 @@ function reviewNotificationCopy(decision: ResultReviewDecision) {
       body: "Skillsroom reviewed the dispute and proof, then confirmed the submitted winner. Payout handling is now in progress."
     };
   }
+  if (decision === "award_opponent_after_dispute_review") {
+    return {
+      title: "Opponent awarded after dispute review",
+      body: "Skillsroom reviewed the dispute and proof, then confirmed the opponent as the winner. Payout handling is now in progress."
+    };
+  }
   if (decision === "approve_no_response") {
     return {
       title: "Result awarded after no response",
@@ -295,13 +301,27 @@ function isTimeoutAwardDecision(decision: ResultReviewDecision) {
 }
 
 function isWinnerApprovalDecision(decision: ResultReviewDecision) {
-  return ["approve_claim", "approve_disputed_claim", "approve_no_response", "opponent_timeout_awarded", "proof_request_timeout_awarded"].includes(decision);
+  return ["approve_claim", "approve_disputed_claim", "award_opponent_after_dispute_review", "approve_no_response", "opponent_timeout_awarded", "proof_request_timeout_awarded"].includes(decision);
+}
+
+function isOpponentAwardDecision(decision: ResultReviewDecision) {
+  return decision === "award_opponent_after_dispute_review";
+}
+
+function awardReason(decision: ResultReviewDecision) {
+  if (decision === "approve_disputed_claim") return "dispute_review_awarded";
+  if (decision === "award_opponent_after_dispute_review") return "dispute_review_opponent_awarded";
+  if (decision === "opponent_timeout_awarded") return "opponent_timeout_awarded";
+  if (decision === "proof_request_timeout_awarded") return "proof_request_timeout_awarded";
+  return undefined;
 }
 
 function buildResultReviewMetadata(input: {
   decision: ResultReviewDecision;
   claim: {
     id: string;
+    claimant_participant_id: string;
+    claimed_winner_participant_id: string;
     submitted_at: string;
     opponent_response_due_at: string | null;
     opponent_response_reminder_sent_at: string | null;
@@ -324,6 +344,7 @@ function buildResultReviewMetadata(input: {
   }>;
   proofRequests?: MatchResultProofRequest[];
   proofRequestResponses?: MatchResultProofRequestResponse[];
+  awardedWinnerParticipantId?: string | null;
 }) {
   const evidenceSnapshot = {
     captured_at: new Date().toISOString(),
@@ -381,6 +402,30 @@ function buildResultReviewMetadata(input: {
   if (input.decision === "approve_disputed_claim") {
     return {
       award_reason: "dispute_review_awarded",
+      awarded_winner_participant_id: input.awardedWinnerParticipantId,
+      player_response_snapshot: {
+        captured_at: new Date().toISOString(),
+        item_count: input.responses?.length ?? 0,
+        items: (input.responses ?? []).map((response) => ({
+          id: response.id,
+          responder_participant_id: response.responder_participant_id,
+          responder_user_id: response.responder_user_id,
+          response: response.response,
+          note: response.note,
+          created_at: response.created_at
+        }))
+      },
+      evidence_snapshot: evidenceSnapshot,
+      proof_request_snapshot: proofRequestSnapshot
+    };
+  }
+
+  if (input.decision === "award_opponent_after_dispute_review") {
+    return {
+      award_reason: "dispute_review_opponent_awarded",
+      original_claimed_winner_participant_id: input.claim.claimed_winner_participant_id,
+      claimant_participant_id: input.claim.claimant_participant_id,
+      awarded_winner_participant_id: input.awardedWinnerParticipantId,
       player_response_snapshot: {
         captured_at: new Date().toISOString(),
         item_count: input.responses?.length ?? 0,
@@ -401,6 +446,7 @@ function buildResultReviewMetadata(input: {
   if (input.decision === "proof_request_timeout_awarded") {
     return {
       award_reason: "proof_request_timeout_awarded",
+      awarded_winner_participant_id: input.awardedWinnerParticipantId,
       proof_request_snapshot: proofRequestSnapshot,
       evidence_snapshot: evidenceSnapshot
     };
@@ -461,6 +507,28 @@ function findActorParticipantOrThrow(participants: MatchParticipant[], actor: Au
     throw new AppError("Only joined room participants can perform this action.", 403, "ROOM_PARTICIPANT_REQUIRED");
   }
   return participant;
+}
+
+function resolveReviewWinnerParticipant(
+  participants: MatchParticipant[],
+  claim: { claimant_participant_id: string; claimed_winner_participant_id: string },
+  decision: ResultReviewDecision
+) {
+  if (!isOpponentAwardDecision(decision)) {
+    return findParticipantOrThrow(participants, claim.claimed_winner_participant_id);
+  }
+
+  const opponents = participants.filter(
+    (participant) => participant.participant_status === "joined" && participant.id !== claim.claimant_participant_id
+  );
+  if (opponents.length !== 1) {
+    throw new AppError(
+      "Opponent award needs exactly one joined opponent in this room.",
+      409,
+      "RESULT_CLAIM_OPPONENT_AWARD_NOT_AVAILABLE"
+    );
+  }
+  return opponents[0];
 }
 
 async function ensureParticipantUsersExist(
@@ -1103,7 +1171,8 @@ export const resultReviewService = {
               evidenceItems,
               responses: resultResponses,
               proofRequests,
-              proofRequestResponses
+              proofRequestResponses,
+              awardedWinnerParticipantId: winnerParticipant.id
             }),
             proof_request_id: proofRequest.id,
             missed_participant_ids: missedParticipants.map((participant) => participant.id),
@@ -1369,6 +1438,9 @@ export const resultReviewService = {
         reviewClaimSnapshot = await resultQueries.markOpponentResponseOverdue(claim.id, client);
       }
       const participants = await matchRoomQueries.listParticipants(room.id, client);
+      const reviewWinnerParticipant = isWinnerApprovalDecision(input.decision)
+        ? resolveReviewWinnerParticipant(participants, claim, input.decision)
+        : null;
       const evidenceItems = (await resultQueries.listEvidenceForRoom(room.id, client)).filter((item) => item.result_claim_id === claim.id);
       const resultResponses = (await resultQueries.listResponsesForRoom(room.id, client)).filter((response) => response.result_claim_id === claim.id);
       const proofRequests = (await resultQueries.listProofRequestsForRoom(room.id, client)).filter((request) => request.result_claim_id === claim.id);
@@ -1377,6 +1449,7 @@ export const resultReviewService = {
       const statusByDecision: Record<ResultReviewDecision, ResultClaimStatus> = {
         approve_claim: "admin_approved",
         approve_disputed_claim: "admin_approved",
+        award_opponent_after_dispute_review: "admin_approved",
         approve_no_response: "admin_approved",
         opponent_timeout_awarded: "admin_approved",
         proof_request_timeout_awarded: "admin_approved",
@@ -1387,6 +1460,7 @@ export const resultReviewService = {
       const roomStatusByDecision: Record<ResultReviewDecision, MatchRoomStatus> = {
         approve_claim: "settlement_pending",
         approve_disputed_claim: "settlement_pending",
+        award_opponent_after_dispute_review: "settlement_pending",
         approve_no_response: "settlement_pending",
         opponent_timeout_awarded: "settlement_pending",
         proof_request_timeout_awarded: "settlement_pending",
@@ -1399,7 +1473,7 @@ export const resultReviewService = {
         {
           resultClaimId: claim.id,
           decision: decisionToRecord,
-          winnerParticipantId: isWinnerApprovalDecision(input.decision) ? claim.claimed_winner_participant_id : undefined,
+          winnerParticipantId: reviewWinnerParticipant?.id,
           actorUserId: input.actor.id,
           note: input.note,
           metadata: buildResultReviewMetadata({
@@ -1408,29 +1482,47 @@ export const resultReviewService = {
             evidenceItems,
             responses: resultResponses,
             proofRequests,
-            proofRequestResponses
+            proofRequestResponses,
+            awardedWinnerParticipantId: reviewWinnerParticipant?.id
           })
         },
         client
       );
 
-      const updatedClaim = await resultQueries.updateClaimStatus(
-        claim.id,
-        statusByDecision[input.decision],
-        client,
-        input.actor.id,
-        input.note
-      );
+      const updatedClaim = reviewWinnerParticipant
+        ? await resultQueries.approveClaimWithWinner(
+            {
+              claimId: claim.id,
+              winnerParticipantId: reviewWinnerParticipant.id,
+              winnerUserId: reviewWinnerParticipant.user_id,
+              resolvedByUserId: input.actor.id,
+              resolutionNote: input.note,
+              metadata: {
+                award_reason: awardReason(decisionToRecord),
+                original_claimed_winner_participant_id: claim.claimed_winner_participant_id,
+                awarded_winner_participant_id: reviewWinnerParticipant.id
+              }
+            },
+            client
+          )
+        : await resultQueries.updateClaimStatus(
+            claim.id,
+            statusByDecision[input.decision],
+            client,
+            input.actor.id,
+            input.note
+          );
       await transitionRoomIfNeeded(room, roomStatusByDecision[input.decision], input.actor.id, `result_review_${decisionToRecord}`, {
         result_claim_id: claim.id,
-        review_id: review.id
+        review_id: review.id,
+        winner_participant_id: reviewWinnerParticipant?.id
       }, client);
 
-      if (isWinnerApprovalDecision(input.decision)) {
+      if (reviewWinnerParticipant) {
         await tournamentService.applyApprovedMatchResult(
           {
             matchRoomId: room.id,
-            winnerParticipantId: claim.claimed_winner_participant_id,
+            winnerParticipantId: reviewWinnerParticipant.id,
             participants,
             actorUserId: input.actor.id,
             resultClaimId: claim.id,
@@ -1446,7 +1538,9 @@ export const resultReviewService = {
             metadata: {
               settlement_basis: decisionToRecord,
               result_review_id: review.id,
-              award_reason: decisionToRecord === "approve_disputed_claim" ? "dispute_review_awarded" : decisionToRecord === "proof_request_timeout_awarded" ? "proof_request_timeout_awarded" : undefined,
+              award_reason: awardReason(decisionToRecord),
+              original_claimed_winner_participant_id: claim.claimed_winner_participant_id,
+              awarded_winner_participant_id: reviewWinnerParticipant.id,
               opponent_response_due_at: reviewClaimSnapshot.opponent_response_due_at,
               opponent_response_reminder_sent_at: reviewClaimSnapshot.opponent_response_reminder_sent_at,
               opponent_response_overdue_at: reviewClaimSnapshot.opponent_response_overdue_at
@@ -1482,7 +1576,8 @@ export const resultReviewService = {
           actorUserId: input.actor.id,
           payload: {
             decision: decisionToRecord,
-            status: updatedClaim.status
+            status: updatedClaim.status,
+            winner_participant_id: reviewWinnerParticipant?.id
           }
         },
         client
@@ -1496,7 +1591,8 @@ export const resultReviewService = {
           actorUserId: input.actor.id,
           payload: {
             status: updatedClaim.status,
-            decision: decisionToRecord
+            decision: decisionToRecord,
+            winner_participant_id: reviewWinnerParticipant?.id
           }
         },
         client
@@ -1516,7 +1612,8 @@ export const resultReviewService = {
               result_claim_id: claim.id,
               review_id: review.id,
               decision: decisionToRecord,
-              award_reason: decisionToRecord === "approve_disputed_claim" ? "dispute_review_awarded" : decisionToRecord === "opponent_timeout_awarded" ? "opponent_timeout_awarded" : decisionToRecord === "proof_request_timeout_awarded" ? "proof_request_timeout_awarded" : undefined,
+              award_reason: awardReason(decisionToRecord),
+              winner_participant_id: reviewWinnerParticipant?.id,
               refund_basis: decisionToRecord === "void_match" ? "match_voided_no_winner" : undefined
             }
           },
@@ -1529,7 +1626,7 @@ export const resultReviewService = {
         event: `result_claim.reviewed.${decisionToRecord}`,
         actor: input.actor,
         message: "Result claim reviewed.",
-        metadata: { match_room_id: room.id, result_claim_id: claim.id, decision: decisionToRecord }
+        metadata: { match_room_id: room.id, result_claim_id: claim.id, decision: decisionToRecord, winner_participant_id: reviewWinnerParticipant?.id }
       });
 
       return updatedClaim;

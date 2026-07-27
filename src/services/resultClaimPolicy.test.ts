@@ -31,12 +31,27 @@ describe("resultClaimPolicy", () => {
     ).not.toThrow();
   });
 
+  it("allows opponent award after the opponent disputes", () => {
+    expect(() =>
+      assertClaimCanBeReviewed({ status: "opponent_disputed", opponent_response_due_at: futureDue }, "award_opponent_after_dispute_review", now)
+    ).not.toThrow();
+  });
+
   it("keeps dispute review approval locked for non-disputed claims", () => {
     expect(() =>
       assertClaimCanBeReviewed({ status: "submitted", opponent_response_due_at: futureDue }, "approve_disputed_claim", now)
     ).toThrow(AppError);
     expect(() =>
       assertClaimCanBeReviewed({ status: "opponent_agreed", opponent_response_due_at: futureDue }, "approve_disputed_claim", now)
+    ).toThrow(AppError);
+  });
+
+  it("keeps opponent award locked for non-disputed claims", () => {
+    expect(() =>
+      assertClaimCanBeReviewed({ status: "submitted", opponent_response_due_at: futureDue }, "award_opponent_after_dispute_review", now)
+    ).toThrow(AppError);
+    expect(() =>
+      assertClaimCanBeReviewed({ status: "opponent_agreed", opponent_response_due_at: futureDue }, "award_opponent_after_dispute_review", now)
     ).toThrow(AppError);
   });
 
