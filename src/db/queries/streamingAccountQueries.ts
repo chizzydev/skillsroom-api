@@ -34,7 +34,8 @@ export const streamingAccountQueries = {
       `SELECT *
        FROM streaming_connected_accounts
        WHERE provider = $1
-         AND provider_account_id = $2`,
+         AND provider_account_id = $2
+         AND status <> 'revoked'`,
       [provider, providerAccountId]
     );
     return result.rows[0] ?? null;

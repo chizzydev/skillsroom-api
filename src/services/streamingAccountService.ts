@@ -123,12 +123,12 @@ function assertHttpsUrl(value: string) {
   return parsed;
 }
 
-function manualAccountIdentity(provider: StreamingProvider, channelUrl: string, providerAccountId?: string | null) {
+export function manualStreamingAccountIdentity(provider: StreamingProvider, channelUrl: string, userId: string, providerAccountId?: string | null) {
   if (providerAccountId) return providerAccountId;
   const parsed = assertHttpsUrl(channelUrl);
   const slug = parsed.pathname.split("/").filter(Boolean)[0];
-  if (slug) return `manual:${slug.toLowerCase()}`;
-  return `manual:${crypto.createHash("sha256").update(parsed.toString()).digest("hex").slice(0, 24)}`;
+  const channelIdentity = slug ? slug.toLowerCase() : crypto.createHash("sha256").update(parsed.toString()).digest("hex").slice(0, 24);
+  return `manual:${userId}:${channelIdentity}`;
 }
 
 function validateManualProviderUrl(provider: StreamingProvider, channelUrl: string) {
@@ -372,11 +372,7 @@ export const streamingAccountService = {
     input: { provider: StreamingProvider; channelUrl: string; displayName: string; providerAccountId?: string | null; providerLogin?: string | null }
   ) => {
     const channelUrl = validateManualProviderUrl(input.provider, input.channelUrl);
-    const providerAccountId = manualAccountIdentity(input.provider, channelUrl, input.providerAccountId);
-    const existing = await streamingAccountQueries.findByProviderAccount(input.provider, providerAccountId);
-    if (existing && existing.user_id !== actor.id) {
-      throw new AppError("That streaming channel is already connected to another Skillsroom user.", 409, "STREAMING_ACCOUNT_ALREADY_LINKED");
-    }
+    const providerAccountId = manualStreamingAccountIdentity(input.provider, channelUrl, actor.id, input.providerAccountId);
     const account = await streamingAccountQueries.upsert({
       userId: actor.id,
       provider: input.provider,
