@@ -377,6 +377,32 @@ export const matchRoomService = {
         client
       );
 
+      if (challenge.visibility === "public") {
+        const recipients = await appUserQueries.listRealtimeNotificationRecipients(input.actor.id, client);
+        await realtimeEventService.emitForUsers(
+          {
+            userIds: recipients.map((recipient) => recipient.id),
+            eventType: "match.challenge.created",
+            entityType: "match_challenge",
+            entityId: challenge.id,
+            matchRoomId: openedRoom.id,
+            actorUserId: input.actor.id,
+            payload: {
+              challenge_id: challenge.id,
+              room_code: room.room_code,
+              status: openedRoom.status,
+              visibility: challenge.visibility,
+              title: openedRoom.title ?? "New challenge",
+              game_slug: input.gameSlug,
+              platform: challenge.platform,
+              region: challenge.region,
+              skill_level: challenge.skill_level
+            }
+          },
+          client
+        );
+      }
+
       await client.query("COMMIT");
       void communityReferralService.refreshRewardStatusForUser(input.actor.id).catch(() => undefined);
       await securityEventService.record({

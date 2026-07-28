@@ -25,6 +25,10 @@ export type AnnouncementNotificationRecipient = {
   email_enabled: boolean;
 };
 
+export type RealtimeNotificationRecipient = {
+  id: string;
+};
+
 type UpsertAppUserInput = {
   id: string;
   email?: string;
@@ -125,6 +129,21 @@ export const appUserQueries = {
        WHERE u.status = 'active'
          AND COALESCE(u.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
        ORDER BY u.created_at ASC`
+    );
+    return result.rows;
+  },
+
+  listRealtimeNotificationRecipients: async (excludeUserId?: string | null, db: Queryable = dbPool): Promise<RealtimeNotificationRecipient[]> => {
+    const result = await db.query<RealtimeNotificationRecipient>(
+      `SELECT u.id
+       FROM app_users u
+       LEFT JOIN notification_preferences np ON np.user_id = u.id
+       WHERE u.status = 'active'
+         AND COALESCE(u.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
+         AND COALESCE(np.in_app_enabled, TRUE) = TRUE
+         AND ($1::text IS NULL OR u.id <> $1::text)
+       ORDER BY u.created_at ASC`,
+      [excludeUserId ?? null]
     );
     return result.rows;
   },
