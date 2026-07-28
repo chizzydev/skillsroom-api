@@ -140,6 +140,14 @@ export const resultQueries = {
     return result.rows[0] ?? null;
   },
 
+  findClaimById: async (claimId: string, db: Queryable = dbPool): Promise<MatchResultClaim | null> => {
+    const result = await db.query<MatchResultClaim>(
+      "SELECT * FROM match_result_claims WHERE id = $1",
+      [claimId]
+    );
+    return result.rows[0] ?? null;
+  },
+
   updateClaimStatus: async (
     claimId: string,
     status: ResultClaimStatus,
@@ -252,7 +260,6 @@ export const resultQueries = {
        WHERE status = 'submitted'
          AND opponent_response_due_at IS NOT NULL
          AND opponent_response_due_at <= NOW()
-         AND opponent_response_overdue_at IS NULL
        ORDER BY opponent_response_due_at ASC, created_at ASC
        LIMIT $1`,
       [safeLimit]

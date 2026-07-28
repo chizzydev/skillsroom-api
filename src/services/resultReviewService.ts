@@ -32,6 +32,15 @@ import {
 
 const operatorRoles = new Set(["moderator", "admin", "owner"]);
 const RESULT_PROOF_REQUEST_WINDOW_HOURS = 24;
+const AUTOMATED_RESULT_ACTOR: AuthenticatedUser = {
+  id: "skillsroom-automation",
+  email: "automation@skillsroom.local",
+  emailVerified: true,
+  role: "owner",
+  status: "active",
+  provider: "system"
+};
+const AUTOMATED_NO_RESPONSE_NOTE = "Awarded automatically after the opponent missed the 24-hour response window.";
 
 type SubmitResultClaimInput = {
   matchRoomId: string;
@@ -265,7 +274,7 @@ function reviewNotificationCopy(decision: ResultReviewDecision) {
   if (decision === "opponent_timeout_awarded") {
     return {
       title: "Result awarded after no response",
-      body: "The opponent response window expired, so Skillsroom awarded the result after checking the room proof."
+      body: "The opponent response window expired, so Skillsroom awarded the submitted result from the saved room proof."
     };
   }
   if (decision === "proof_request_timeout_awarded") {
@@ -314,6 +323,10 @@ function awardReason(decision: ResultReviewDecision) {
   if (decision === "opponent_timeout_awarded") return "opponent_timeout_awarded";
   if (decision === "proof_request_timeout_awarded") return "proof_request_timeout_awarded";
   return undefined;
+}
+
+function reviewSource(actor: AuthenticatedUser) {
+  return actor.id === AUTOMATED_RESULT_ACTOR.id ? "automatic_response_deadline" : "admin_review";
 }
 
 function buildResultReviewMetadata(input: {
@@ -726,6 +739,14 @@ export const resultReviewService = {
       if (!claim) throw new AppError("Result claim was not found.", 404, "RESULT_CLAIM_NOT_FOUND");
       if (claim.status !== "submitted") {
         throw new AppError("This result claim is no longer accepting responses.", 409, "RESULT_CLAIM_NOT_RESPONDABLE");
+      }
+      const responseDueAt = claim.opponent_response_due_at ? new Date(claim.opponent_response_due_at).getTime() : Number.NaN;
+      if (claim.opponent_response_overdue_at || (Number.isFinite(responseDueAt) && responseDueAt <= Date.now())) {
+        throw new AppError(
+          "The response window has passed. This result is now handled by the no-response rule.",
+          409,
+          "RESULT_CLAIM_RESPONSE_WINDOW_EXPIRED"
+        );
       }
 
       const room = await matchRoomQueries.findByIdForUpdate(claim.match_room_id, client);
@@ -1336,76 +1357,26 @@ export const resultReviewService = {
   },
 
   markSubmittedClaimOverdue: async (claimId: string) => {
-    const client = await dbPool.connect();
-    const emailNotifications: UserNotification[] = [];
+    const claim = await resultQueries.findClaimById(claimId);
+    if (!claim || claim.status !== "submitted") return null;
+
+    const dueAt = claim.opponent_response_due_at ? new Date(claim.opponent_response_due_at).getTime() : Number.NaN;
+    if (!Number.isFinite(dueAt) || dueAt > Date.now()) {
+      return claim;
+    }
+
     try {
-      await client.query("BEGIN");
-      const claim = await resultQueries.findClaimForUpdate(claimId, client);
-      if (!claim || claim.status !== "submitted") {
-        await client.query("COMMIT");
-        return null;
-      }
-      const dueAt = claim.opponent_response_due_at ? new Date(claim.opponent_response_due_at).getTime() : Number.NaN;
-      if (!Number.isFinite(dueAt) || dueAt > Date.now() || claim.opponent_response_overdue_at) {
-        await client.query("COMMIT");
-        return claim;
-      }
-
-      const room = await matchRoomQueries.findByIdForUpdate(claim.match_room_id, client);
-      if (!room) throw new AppError("Match room was not found.", 404, "MATCH_ROOM_NOT_FOUND");
-      const updatedClaim = await resultQueries.markOpponentResponseOverdue(claim.id, client);
-      const notification = await createNotificationAndRealtime(
-        {
-          userId: claim.claimant_user_id,
-          title: "Opponent response overdue",
-          body: "The opponent did not respond within the response window. Skillsroom can now review the result under the no-response policy.",
-          actionUrl: resultResponseActionUrl(room.id),
-          notificationType: "match_result_response_overdue",
-          matchRoomId: room.id,
-          metadata: {
-            result_claim_id: claim.id,
-            opponent_response_due_at: claim.opponent_response_due_at
-          }
-        },
-        client
-      );
-      emailNotifications.push(notification);
-      await realtimeEventService.emitMatchRoomEvent(
-        room.id,
-        {
-          eventType: "match.result.response_overdue",
-          entityType: "result_claim",
-          entityId: claim.id,
-          payload: {
-            status: updatedClaim.status,
-            opponent_response_due_at: updatedClaim.opponent_response_due_at,
-            opponent_response_overdue_at: updatedClaim.opponent_response_overdue_at
-          }
-        },
-        client
-      );
-      await realtimeEventService.emitForOperators(
-        {
-          eventType: "admin.queue.results.changed",
-          entityType: "result_claim",
-          entityId: claim.id,
-          matchRoomId: room.id,
-          payload: {
-            status: updatedClaim.status,
-            opponent_response_overdue_at: updatedClaim.opponent_response_overdue_at
-          }
-        },
-        client
-      );
-
-      await client.query("COMMIT");
-      scheduleNotificationEmails(emailNotifications);
-      return updatedClaim;
+      return await resultReviewService.reviewClaim({
+        claimId,
+        actor: AUTOMATED_RESULT_ACTOR,
+        decision: "opponent_timeout_awarded",
+        note: AUTOMATED_NO_RESPONSE_NOTE
+      });
     } catch (error) {
-      await client.query("ROLLBACK");
+      if (error instanceof AppError && ["RESULT_CLAIM_RESOLVED", "RESULT_CLAIM_RESPONSE_WINDOW_ACTIVE"].includes(error.code)) {
+        return resultQueries.findClaimById(claimId);
+      }
       throw error;
-    } finally {
-      client.release();
     }
   },
 
@@ -1414,7 +1385,7 @@ export const resultReviewService = {
     let marked = 0;
     for (const claim of dueClaims) {
       const updatedClaim = await resultReviewService.markSubmittedClaimOverdue(claim.id);
-      if (updatedClaim?.opponent_response_overdue_at) marked += 1;
+      if (updatedClaim?.status === "admin_approved") marked += 1;
     }
     return { checked: dueClaims.length, marked };
   },
@@ -1438,6 +1409,7 @@ export const resultReviewService = {
         reviewClaimSnapshot = await resultQueries.markOpponentResponseOverdue(claim.id, client);
       }
       const participants = await matchRoomQueries.listParticipants(room.id, client);
+      await ensureParticipantUsersExist(participants, input.actor, client);
       const reviewWinnerParticipant = isWinnerApprovalDecision(input.decision)
         ? resolveReviewWinnerParticipant(participants, claim, input.decision)
         : null;
@@ -1469,6 +1441,19 @@ export const resultReviewService = {
         void_match: "voided"
       };
 
+      const reviewMetadata = {
+        ...buildResultReviewMetadata({
+          decision: input.decision,
+          claim: reviewClaimSnapshot,
+          evidenceItems,
+          responses: resultResponses,
+          proofRequests,
+          proofRequestResponses,
+          awardedWinnerParticipantId: reviewWinnerParticipant?.id
+        }),
+        review_source: reviewSource(input.actor)
+      };
+
       const review = await resultQueries.createReview(
         {
           resultClaimId: claim.id,
@@ -1476,15 +1461,7 @@ export const resultReviewService = {
           winnerParticipantId: reviewWinnerParticipant?.id,
           actorUserId: input.actor.id,
           note: input.note,
-          metadata: buildResultReviewMetadata({
-            decision: input.decision,
-            claim: reviewClaimSnapshot,
-            evidenceItems,
-            responses: resultResponses,
-            proofRequests,
-            proofRequestResponses,
-            awardedWinnerParticipantId: reviewWinnerParticipant?.id
-          })
+          metadata: reviewMetadata
         },
         client
       );
@@ -1499,6 +1476,7 @@ export const resultReviewService = {
               resolutionNote: input.note,
               metadata: {
                 award_reason: awardReason(decisionToRecord),
+                review_source: reviewSource(input.actor),
                 original_claimed_winner_participant_id: claim.claimed_winner_participant_id,
                 awarded_winner_participant_id: reviewWinnerParticipant.id
               }
@@ -1515,6 +1493,7 @@ export const resultReviewService = {
       await transitionRoomIfNeeded(room, roomStatusByDecision[input.decision], input.actor.id, `result_review_${decisionToRecord}`, {
         result_claim_id: claim.id,
         review_id: review.id,
+        review_source: reviewSource(input.actor),
         winner_participant_id: reviewWinnerParticipant?.id
       }, client);
 
@@ -1539,6 +1518,7 @@ export const resultReviewService = {
               settlement_basis: decisionToRecord,
               result_review_id: review.id,
               award_reason: awardReason(decisionToRecord),
+              review_source: reviewSource(input.actor),
               original_claimed_winner_participant_id: claim.claimed_winner_participant_id,
               awarded_winner_participant_id: reviewWinnerParticipant.id,
               opponent_response_due_at: reviewClaimSnapshot.opponent_response_due_at,
@@ -1613,6 +1593,7 @@ export const resultReviewService = {
               review_id: review.id,
               decision: decisionToRecord,
               award_reason: awardReason(decisionToRecord),
+              review_source: reviewSource(input.actor),
               winner_participant_id: reviewWinnerParticipant?.id,
               refund_basis: decisionToRecord === "void_match" ? "match_voided_no_winner" : undefined
             }
@@ -1626,7 +1607,7 @@ export const resultReviewService = {
         event: `result_claim.reviewed.${decisionToRecord}`,
         actor: input.actor,
         message: "Result claim reviewed.",
-        metadata: { match_room_id: room.id, result_claim_id: claim.id, decision: decisionToRecord, winner_participant_id: reviewWinnerParticipant?.id }
+        metadata: { match_room_id: room.id, result_claim_id: claim.id, decision: decisionToRecord, review_source: reviewSource(input.actor), winner_participant_id: reviewWinnerParticipant?.id }
       });
 
       return updatedClaim;
