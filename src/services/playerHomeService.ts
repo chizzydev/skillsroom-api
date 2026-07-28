@@ -68,6 +68,14 @@ type PlayerHomeSummary = PlayerHomePublicSummary & {
 
 let publicCache: { expiresAt: number; value: PlayerHomePublicSummary } | null = null;
 
+function newestRoomsFirst(rooms: MatchRoomListRow[]) {
+  return [...rooms].sort((left, right) => {
+    const leftTime = Date.parse(String(left.created_at ?? ""));
+    const rightTime = Date.parse(String(right.created_at ?? ""));
+    return (Number.isFinite(rightTime) ? rightTime : 0) - (Number.isFinite(leftTime) ? leftTime : 0);
+  });
+}
+
 async function publicSummary(): Promise<PlayerHomePublicSummary> {
   const now = Date.now();
   if (publicCache && publicCache.expiresAt > now) return publicCache.value;
@@ -276,17 +284,20 @@ export const playerHomeService = {
       playerHomeService.engagement(actor)
     ]);
     const playableBalance = (walletAccount?.available_balance_minor ?? 0) + (walletAccount?.winnings_balance_minor ?? 0);
-    const recommendedRoomPreviews = openRoomPreviews
+    const newestOpenRoomPreviews = newestRoomsFirst(openRoomPreviews);
+    const newestActiveRoomPreviews = newestRoomsFirst(activeRoomPreviews);
+    const newestActiveReviewPreviews = newestRoomsFirst(activeReviewPreviews);
+    const recommendedRoomPreviews = newestOpenRoomPreviews
       .filter((room) => room.entry_amount_minor <= playableBalance || room.entry_amount_minor === 0)
       .slice(0, 4);
 
     return {
       ...publicPart,
       room_status_counts: roomStatusCounts,
-      active_room_previews: activeRoomPreviews,
-      open_room_previews: openRoomPreviews.slice(0, 4),
+      active_room_previews: newestActiveRoomPreviews,
+      open_room_previews: newestOpenRoomPreviews.slice(0, 4),
       recommended_room_previews: recommendedRoomPreviews,
-      active_review_previews: activeReviewPreviews,
+      active_review_previews: newestActiveReviewPreviews,
       open_tournament_previews: openTournamentPreviews,
       unread_notification_count: unreadNotificationCount,
       wallet_mini_balance: {
