@@ -8,6 +8,7 @@ vi.mock("../db/queries/analyticsQueries.js", () => ({
   analyticsQueries: {
     trackEvent: vi.fn(),
     summary: vi.fn(),
+    searchUserCandidates: vi.fn(),
     updateSettings: vi.fn(),
     excludeUser: vi.fn(),
     removeExcludedUser: vi.fn()
@@ -65,6 +66,59 @@ describe("analyticsService", () => {
       actor,
       eventName: "admin.analytics.opened",
       platform: "web"
+    })).rejects.toMatchObject({
+      statusCode: 400,
+      code: "ANALYTICS_EVENT_NOT_ALLOWED"
+    });
+
+    expect(analyticsQueries.trackEvent).not.toHaveBeenCalled();
+  });
+
+  it("accepts anonymous web page views without attaching personal data", async () => {
+    vi.mocked(analyticsQueries.trackEvent).mockResolvedValue({ id: "event-1" });
+
+    await analyticsService.track({
+      actor: null,
+      eventName: "screen.viewed",
+      platform: "web",
+      sessionId: "anon-web-session-123",
+      screen: "home",
+      path: "/",
+      metadata: { surface: "public_web", source: "direct" }
+    });
+
+    expect(analyticsQueries.trackEvent).toHaveBeenCalledWith(expect.objectContaining({
+      eventName: "screen.viewed",
+      platform: "web",
+      userId: null,
+      sessionId: "anon-web-session-123",
+      screen: "home",
+      path: "/",
+      metadata: { surface: "public_web", source: "direct" }
+    }));
+  });
+
+  it("rejects anonymous analytics events that are not privacy-clean page views", async () => {
+    await expect(analyticsService.track({
+      actor: null,
+      eventName: "wallet.topup_opened",
+      platform: "web",
+      sessionId: "anon-web-session-123",
+      screen: "wallet",
+      path: "/wallet"
+    })).rejects.toMatchObject({
+      statusCode: 400,
+      code: "ANALYTICS_EVENT_NOT_ALLOWED"
+    });
+
+    await expect(analyticsService.track({
+      actor: null,
+      eventName: "screen.viewed",
+      platform: "web",
+      sessionId: "anon-web-session-123",
+      screen: "room_detail",
+      path: "/matches/[matchId]",
+      matchRoomId: "11111111-1111-4111-8111-111111111111"
     })).rejects.toMatchObject({
       statusCode: 400,
       code: "ANALYTICS_EVENT_NOT_ALLOWED"

@@ -4,7 +4,7 @@ import type { AuthenticatedUser } from "../types/auth.js";
 import { AppError } from "../utils/AppError.js";
 
 type TrackInput = {
-  actor: AuthenticatedUser;
+  actor?: AuthenticatedUser | null;
   eventName: string;
   platform: AnalyticsPlatform;
   sessionId?: string;
@@ -40,16 +40,30 @@ function cleanMetadata(metadata: Record<string, unknown> | undefined) {
   );
 }
 
+function ensureAnonymousEventIsPrivacyClean(input: TrackInput) {
+  if (input.actor) return;
+  if (input.platform !== "web" || input.eventName !== "screen.viewed") {
+    throw new AppError("Anonymous analytics event is not allowed.", 400, "ANALYTICS_EVENT_NOT_ALLOWED");
+  }
+  if (!input.sessionId || !input.screen || !input.path) {
+    throw new AppError("Anonymous analytics event is missing required details.", 400, "ANALYTICS_EVENT_INVALID");
+  }
+  if (input.entityId || input.entityType || input.matchRoomId || input.tournamentId || input.appVersion) {
+    throw new AppError("Anonymous analytics event includes details that are not allowed.", 400, "ANALYTICS_EVENT_NOT_ALLOWED");
+  }
+}
+
 export const analyticsService = {
   track: async (input: TrackInput) => {
     if (input.eventName.startsWith("admin.")) {
       throw new AppError("Analytics event is not allowed.", 400, "ANALYTICS_EVENT_NOT_ALLOWED");
     }
+    ensureAnonymousEventIsPrivacyClean(input);
 
     return analyticsQueries.trackEvent({
       eventName: input.eventName,
       platform: input.platform,
-      userId: input.actor.id,
+      userId: input.actor?.id ?? null,
       sessionId: input.sessionId,
       appVersion: input.appVersion,
       screen: input.screen,
@@ -64,6 +78,12 @@ export const analyticsService = {
   },
 
   adminSummary: (days: number) => analyticsQueries.summary({ days }),
+
+  searchUsers: (input: { query: string; limit: number }) =>
+    analyticsQueries.searchUserCandidates({
+      query: input.query,
+      limit: Math.min(Math.max(input.limit, 1), 20)
+    }),
 
   updateReportingSettings: (input: {
     actor: AuthenticatedUser;

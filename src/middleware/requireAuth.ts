@@ -21,3 +21,16 @@ export async function requireAuth(req: Request, _res: Response, next: NextFuncti
     next(error);
   }
 }
+
+export async function optionalAuth(req: Request, _res: Response, next: NextFunction) {
+  try {
+    const token = bearerToken(req.headers.authorization);
+    if (!token) return next();
+
+    const user = await authAdapter.verifyAccessToken(token, buildRequestContext(req));
+    req.authUser = user;
+    next();
+  } catch (error) {
+    next(error);
+  }
+}

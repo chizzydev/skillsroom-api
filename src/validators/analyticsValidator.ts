@@ -19,6 +19,11 @@ export const analyticsSummaryQuerySchema = z.object({
   days: z.coerce.number().int().min(1).max(90).default(28)
 });
 
+export const analyticsUserSearchQuerySchema = z.object({
+  q: z.string().trim().min(2).max(120),
+  limit: z.coerce.number().int().min(1).max(20).default(10)
+});
+
 const notFutureDateTime = z.string().datetime().refine((value) => {
   const time = Date.parse(value);
   return Number.isFinite(time) && time <= Date.now() + 5 * 60 * 1000;

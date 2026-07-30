@@ -32,5 +32,15 @@ export const teamController = {
       context: buildRequestContext(req)
     });
     res.json(ok({ members }));
+  },
+
+  retireTestAccount: async (req: Request, res: Response) => {
+    const members = await teamService.retireTestAccount({
+      actor: requireUser(req),
+      userId: requiredParam(req.params.userId, "userId"),
+      reason: req.body.reason,
+      context: buildRequestContext(req)
+    });
+    res.json(ok({ members }));
   }
 };

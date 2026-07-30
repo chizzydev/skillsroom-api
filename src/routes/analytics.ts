@@ -1,12 +1,13 @@
 import { Router } from "express";
 import { analyticsController } from "../controllers/analyticsController.js";
-import { requireAuth } from "../middleware/requireAuth.js";
+import { optionalAuth, requireAuth } from "../middleware/requireAuth.js";
 import { requireAnyRole } from "../middleware/requireRole.js";
 import { validateRequest } from "../middleware/validateRequest.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import {
   analyticsExcludedUserParamsSchema,
   analyticsSummaryQuerySchema,
+  analyticsUserSearchQuerySchema,
   excludeAnalyticsUserSchema,
   trackAnalyticsEventSchema,
   updateAnalyticsSettingsSchema
@@ -17,7 +18,7 @@ export const adminAnalyticsRouter = Router();
 
 analyticsRouter.post(
   "/events",
-  requireAuth,
+  optionalAuth,
   validateRequest({ body: trackAnalyticsEventSchema }),
   asyncHandler(analyticsController.trackEvent)
 );
@@ -28,6 +29,14 @@ adminAnalyticsRouter.get(
   requireAnyRole(["admin", "owner"]),
   validateRequest({ query: analyticsSummaryQuerySchema }),
   asyncHandler(analyticsController.adminSummary)
+);
+
+adminAnalyticsRouter.get(
+  "/users/search",
+  requireAuth,
+  requireAnyRole(["admin", "owner"]),
+  validateRequest({ query: analyticsUserSearchQuerySchema }),
+  asyncHandler(analyticsController.searchUsers)
 );
 
 adminAnalyticsRouter.patch(

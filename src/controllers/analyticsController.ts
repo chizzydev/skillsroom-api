@@ -12,7 +12,7 @@ function requireUser(req: Request) {
 export const analyticsController = {
   trackEvent: async (req: Request, res: Response) => {
     const event = await analyticsService.track({
-      actor: requireUser(req),
+      actor: req.authUser ?? null,
       eventName: req.body.event_name,
       platform: req.body.platform,
       sessionId: req.body.session_id,
@@ -33,6 +33,16 @@ export const analyticsController = {
   adminSummary: async (req: Request, res: Response) => {
     setCache(res, "sensitive");
     res.json(ok(await analyticsService.adminSummary(Number(req.query.days ?? 28))));
+  },
+
+  searchUsers: async (req: Request, res: Response) => {
+    setCache(res, "sensitive");
+    res.json(ok({
+      users: await analyticsService.searchUsers({
+        query: String(req.query.q ?? "").trim(),
+        limit: Number(req.query.limit ?? 10)
+      })
+    }));
   },
 
   updateSettings: async (req: Request, res: Response) => {

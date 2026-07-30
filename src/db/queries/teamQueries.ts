@@ -37,6 +37,9 @@ export type TeamRoleAssignmentRow = {
   created_at: string;
   updated_at: string;
   team_updated_at: string | null;
+  analytics_excluded: boolean;
+  analytics_exclusion_reason: string | null;
+  account_label: "real_user" | "staff_internal" | "test_excluded" | "disabled";
 };
 
 export const teamQueries = {
@@ -93,9 +96,18 @@ export const teamQueries = {
          tm.removed_at,
          u.created_at,
          u.updated_at,
-         tm.updated_at AS team_updated_at
+         tm.updated_at AS team_updated_at,
+         (aeu.user_id IS NOT NULL) AS analytics_excluded,
+         aeu.reason AS analytics_exclusion_reason,
+         CASE
+           WHEN u.status = 'disabled' THEN 'disabled'
+           WHEN aeu.user_id IS NOT NULL THEN 'test_excluded'
+           WHEN u.role IN ('support', 'moderator', 'admin', 'owner') THEN 'staff_internal'
+           ELSE 'real_user'
+         END AS account_label
        FROM app_users u
        LEFT JOIN player_profiles p ON p.user_id = u.id
+       LEFT JOIN analytics_excluded_users aeu ON aeu.user_id = u.id
        LEFT JOIN LATERAL (
          SELECT *
          FROM team_members
@@ -116,6 +128,32 @@ export const teamQueries = {
     );
 
     return result.rows;
+  },
+
+  isAnalyticsExcluded: async (userId: string, db: Queryable = dbPool): Promise<boolean> => {
+    const result = await db.query<{ exists: boolean }>(
+      `SELECT EXISTS (
+         SELECT 1
+         FROM analytics_excluded_users
+         WHERE user_id = $1
+       )`,
+      [userId]
+    );
+    return Boolean(result.rows[0]?.exists);
+  },
+
+  countActivePlatformOwnersExcept: async (userId: string, db: Queryable = dbPool): Promise<number> => {
+    const result = await db.query<{ count: string }>(
+      `SELECT COUNT(*)::text AS count
+       FROM team_members tm
+       INNER JOIN app_users u ON u.id = tm.user_id
+       WHERE tm.is_platform_owner = TRUE
+         AND tm.status = 'active'
+         AND u.status = 'active'
+         AND tm.user_id <> $1`,
+      [userId]
+    );
+    return Number.parseInt(result.rows[0]?.count ?? "0", 10);
   },
 
   setAppUserRole: async (userId: string, role: UserRole, db: Queryable = dbPool): Promise<void> => {
@@ -176,6 +214,48 @@ export const teamQueries = {
          AND is_platform_owner = FALSE
          AND status IN ('invited', 'active', 'suspended')`,
       [userId]
+    );
+  },
+
+  retireTestAccount: async (
+    input: { userId: string; actorUserId: string; reason: string },
+    db: Queryable = dbPool
+  ): Promise<void> => {
+    await db.query(
+      `INSERT INTO analytics_excluded_users (user_id, reason, created_by_user_id)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (user_id) DO UPDATE
+         SET reason = EXCLUDED.reason,
+             created_by_user_id = EXCLUDED.created_by_user_id,
+             created_at = NOW()`,
+      [input.userId, input.reason, input.actorUserId]
+    );
+
+    const userResult = await db.query(
+      `UPDATE app_users
+       SET role = 'player',
+           status = 'disabled',
+           updated_at = NOW()
+       WHERE id = $1`,
+      [input.userId]
+    );
+
+    if ((userResult.rowCount ?? 0) === 0) {
+      throw new Error("Test account retirement failed.");
+    }
+
+    await db.query(
+      `UPDATE team_members
+       SET role = CASE WHEN is_platform_owner = TRUE THEN 'owner'::user_role ELSE role END,
+           status = 'removed',
+           is_platform_owner = FALSE,
+           ownership_percentage = 0,
+           suspended_at = NULL,
+           removed_at = COALESCE(removed_at, NOW()),
+           updated_at = NOW()
+       WHERE user_id = $1
+         AND status IN ('invited', 'active', 'suspended')`,
+      [input.userId]
     );
   }
 };

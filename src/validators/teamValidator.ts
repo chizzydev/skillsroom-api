@@ -8,3 +8,7 @@ export const updateTeamRoleSchema = z.object({
   role: z.enum(["player", "support", "moderator", "admin"]),
   note: z.string().trim().max(500).optional()
 });
+
+export const retireTestAccountSchema = z.object({
+  reason: z.string().trim().min(8).max(500)
+});

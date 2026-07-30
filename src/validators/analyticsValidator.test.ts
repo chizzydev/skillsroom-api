@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   analyticsSummaryQuerySchema,
+  analyticsUserSearchQuerySchema,
   excludeAnalyticsUserSchema,
   trackAnalyticsEventSchema,
   updateAnalyticsSettingsSchema
@@ -40,6 +41,15 @@ describe("analyticsValidator", () => {
     expect(analyticsSummaryQuerySchema.parse({}).days).toBe(28);
     expect(analyticsSummaryQuerySchema.parse({ days: "90" }).days).toBe(90);
     expect(() => analyticsSummaryQuerySchema.parse({ days: "365" })).toThrow();
+  });
+
+  it("requires meaningful analytics user search terms", () => {
+    expect(analyticsUserSearchQuerySchema.parse({ q: " player@example.com ", limit: "8" })).toEqual({
+      q: "player@example.com",
+      limit: 8
+    });
+    expect(() => analyticsUserSearchQuerySchema.parse({ q: "p" })).toThrow();
+    expect(() => analyticsUserSearchQuerySchema.parse({ q: "player", limit: "50" })).toThrow();
   });
 
   it("rejects future reporting cutover dates", () => {

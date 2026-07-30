@@ -29,6 +29,13 @@ export type AnalyticsReportingSettings = {
 };
 
 export type AnalyticsKpiRow = {
+  total_users: number;
+  total_players: number;
+  new_users: number;
+  new_players: number;
+  real_production_users: number;
+  web_visitors: number;
+  anonymous_web_visitors: number;
   active_users: number;
   sessions: number;
   events: number;
@@ -108,6 +115,19 @@ export type AnalyticsExcludedUserRow = {
   created_at: string;
 };
 
+export type AnalyticsUserCandidateRow = {
+  user_id: string;
+  email: string | null;
+  display_name: string | null;
+  username: string | null;
+  role: string | null;
+  status: string | null;
+  moderation_status: string | null;
+  primary_game_handle: string | null;
+  primary_game_status: string | null;
+  analytics_excluded: boolean;
+};
+
 export type AnalyticsQualitySummary = {
   excluded_users_count: number;
   explicitly_excluded_events: number;
@@ -154,6 +174,26 @@ export type AnalyticsRevenueDepthRow = {
   tournament_commission_completed_minor: number;
 };
 
+export type AnalyticsTransactionWindowRow = {
+  window_key: "today" | "seven_days" | "thirty_days";
+  label: string;
+  transaction_count: number;
+  topup_count: number;
+  provider_payment_count: number;
+  payout_count: number;
+  refund_count: number;
+  prize_record_count: number;
+};
+
+export type AnalyticsVisitorConversion = {
+  web_visitors: number;
+  anonymous_web_visitors: number;
+  signups: number;
+  player_signups: number;
+  profile_ready_users: number;
+  first_action_users: number;
+};
+
 export type AnalyticsFunnelDepth = {
   room_entry: {
     rooms_created: number;
@@ -188,6 +228,8 @@ export type AnalyticsSummary = {
   kpis: AnalyticsKpiRow;
   revenue: AnalyticsRevenueRow[];
   revenue_depth: AnalyticsRevenueDepthRow[];
+  transaction_windows: AnalyticsTransactionWindowRow[];
+  visitor_conversion: AnalyticsVisitorConversion;
   funnel: AnalyticsFunnelRow;
   funnel_depth: AnalyticsFunnelDepth;
   daily: AnalyticsDailyRow[];
@@ -204,6 +246,13 @@ function toInt(value: string | number | null | undefined) {
 
 function mapKpis(row: Record<string, string | number | null> | undefined): AnalyticsKpiRow {
   return {
+    total_users: toInt(row?.total_users),
+    total_players: toInt(row?.total_players),
+    new_users: toInt(row?.new_users),
+    new_players: toInt(row?.new_players),
+    real_production_users: toInt(row?.real_production_users),
+    web_visitors: toInt(row?.web_visitors),
+    anonymous_web_visitors: toInt(row?.anonymous_web_visitors),
     active_users: toInt(row?.active_users),
     sessions: toInt(row?.sessions),
     events: toInt(row?.events),
@@ -266,6 +315,30 @@ function mapRevenueDepth(row: Record<string, string | number>): AnalyticsRevenue
     tournament_entry_funds_approved_minor: toInt(row.tournament_entry_funds_approved_minor),
     tournament_commission_reserved_minor: toInt(row.tournament_commission_reserved_minor),
     tournament_commission_completed_minor: toInt(row.tournament_commission_completed_minor)
+  };
+}
+
+function mapTransactionWindow(row: Record<string, string | number>): AnalyticsTransactionWindowRow {
+  return {
+    window_key: String(row.window_key) as AnalyticsTransactionWindowRow["window_key"],
+    label: String(row.label),
+    transaction_count: toInt(row.transaction_count),
+    topup_count: toInt(row.topup_count),
+    provider_payment_count: toInt(row.provider_payment_count),
+    payout_count: toInt(row.payout_count),
+    refund_count: toInt(row.refund_count),
+    prize_record_count: toInt(row.prize_record_count)
+  };
+}
+
+function mapVisitorConversion(row: Record<string, string | number | null> | undefined): AnalyticsVisitorConversion {
+  return {
+    web_visitors: toInt(row?.web_visitors),
+    anonymous_web_visitors: toInt(row?.anonymous_web_visitors),
+    signups: toInt(row?.signups),
+    player_signups: toInt(row?.player_signups),
+    profile_ready_users: toInt(row?.profile_ready_users),
+    first_action_users: toInt(row?.first_action_users)
   };
 }
 
@@ -443,6 +516,50 @@ export const analyticsQueries = {
     return result.rows[0] ?? null;
   },
 
+  searchUserCandidates: async (
+    input: { query: string; limit: number },
+    db: Queryable = dbPool
+  ): Promise<AnalyticsUserCandidateRow[]> => {
+    const result = await db.query<AnalyticsUserCandidateRow>(
+      `SELECT
+         u.id AS user_id,
+         u.email,
+         COALESCE(pp.display_name, u.display_name) AS display_name,
+         pp.username,
+         u.role::text AS role,
+         u.status::text AS status,
+         u.moderation_status::text AS moderation_status,
+         ga.handle AS primary_game_handle,
+         ga.status::text AS primary_game_status,
+         (aeu.user_id IS NOT NULL) AS analytics_excluded
+       FROM app_users u
+       LEFT JOIN player_profiles pp ON pp.user_id = u.id
+       LEFT JOIN analytics_excluded_users aeu ON aeu.user_id = u.id
+       LEFT JOIN LATERAL (
+         SELECT handle, status
+         FROM user_game_accounts
+         WHERE user_id = u.id
+           AND status <> 'disabled'
+         ORDER BY is_primary DESC, created_at DESC
+         LIMIT 1
+       ) ga ON TRUE
+       WHERE u.id ILIKE '%' || $1 || '%'
+          OR u.email ILIKE '%' || $1 || '%'
+          OR u.display_name ILIKE '%' || $1 || '%'
+          OR pp.display_name ILIKE '%' || $1 || '%'
+          OR pp.username ILIKE '%' || $1 || '%'
+          OR ga.handle ILIKE '%' || $1 || '%'
+       ORDER BY
+         CASE WHEN u.role = 'player' THEN 0 ELSE 1 END,
+         CASE WHEN aeu.user_id IS NULL THEN 0 ELSE 1 END,
+         u.created_at DESC
+       LIMIT $2`,
+      [input.query, input.limit]
+    );
+
+    return result.rows;
+  },
+
   summary: async (input: { days: number }, db: Queryable = dbPool): Promise<AnalyticsSummary> => {
     const days = Math.min(Math.max(input.days, 1), 90);
     const settings = await analyticsQueries.getSettings(db);
@@ -471,8 +588,33 @@ export const analyticsQueries = {
          WHERE wt.status = 'approved'
            AND wt.reviewed_at >= GREATEST($2::timestamptz, NOW() - ($3::int || ' days')::interval)
            AND ${realUserPredicate("u")}
+       ),
+       account_counts AS (
+         SELECT
+           COUNT(*)::int AS total_users,
+           COUNT(*) FILTER (WHERE role = 'player')::int AS total_players,
+           COUNT(*) FILTER (
+             WHERE created_at >= GREATEST($1::timestamptz, NOW() - ($3::int || ' days')::interval)
+           )::int AS new_users,
+           COUNT(*) FILTER (
+             WHERE role = 'player'
+               AND created_at >= GREATEST($1::timestamptz, NOW() - ($3::int || ' days')::interval)
+           )::int AS new_players
+         FROM app_users
+       ),
+       real_users AS (
+         SELECT COUNT(*)::int AS count
+         FROM app_users u
+         WHERE ${realUserPredicate("u")}
        )
        SELECT
+         (SELECT total_users FROM account_counts)::int AS total_users,
+         (SELECT total_players FROM account_counts)::int AS total_players,
+         (SELECT new_users FROM account_counts)::int AS new_users,
+         (SELECT new_players FROM account_counts)::int AS new_players,
+         (SELECT count FROM real_users)::int AS real_production_users,
+         COUNT(DISTINCT session_id) FILTER (WHERE platform = 'web' AND session_id IS NOT NULL)::int AS web_visitors,
+         COUNT(DISTINCT session_id) FILTER (WHERE platform = 'web' AND user_id IS NULL AND session_id IS NOT NULL)::int AS anonymous_web_visitors,
          COUNT(DISTINCT user_id) FILTER (WHERE user_id IS NOT NULL)::int AS active_users,
          COUNT(DISTINCT COALESCE(session_id, id::text))::int AS sessions,
          COUNT(*)::int AS events,
@@ -649,6 +791,224 @@ export const analyticsQueries = {
        FROM currencies c
        ORDER BY c.currency`,
       [revenueStart]
+    );
+
+    const transactionWindowsResult = await db.query<Record<string, string | number>>(
+      `WITH windows AS (
+         SELECT *
+         FROM (VALUES
+           ('today'::text, 'Today'::text, date_trunc('day', NOW())),
+           ('seven_days'::text, '7 days'::text, NOW() - interval '7 days'),
+           ('thirty_days'::text, '30 days'::text, NOW() - interval '30 days')
+         ) AS window_rows(window_key, label, starts_at)
+       )
+       SELECT
+         w.window_key,
+         w.label,
+         (
+           COALESCE(topups.count, 0)
+           + COALESCE(provider_payments.count, 0)
+           + COALESCE(wallet_payouts.count, 0)
+           + COALESCE(match_payouts.count, 0)
+           + COALESCE(tournament_payouts.count, 0)
+           + COALESCE(match_refunds.count, 0)
+           + COALESCE(tournament_refunds.count, 0)
+           + COALESCE(match_prize_records.count, 0)
+           + COALESCE(tournament_prize_records.count, 0)
+           + COALESCE(tournament_entry_records.count, 0)
+         )::int AS transaction_count,
+         COALESCE(topups.count, 0)::int AS topup_count,
+         COALESCE(provider_payments.count, 0)::int AS provider_payment_count,
+         (
+           COALESCE(wallet_payouts.count, 0)
+           + COALESCE(match_payouts.count, 0)
+           + COALESCE(tournament_payouts.count, 0)
+         )::int AS payout_count,
+         (
+           COALESCE(match_refunds.count, 0)
+           + COALESCE(tournament_refunds.count, 0)
+         )::int AS refund_count,
+         (
+           COALESCE(match_prize_records.count, 0)
+           + COALESCE(tournament_prize_records.count, 0)
+           + COALESCE(tournament_entry_records.count, 0)
+         )::int AS prize_record_count
+       FROM windows w
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*)::int AS count
+         FROM wallet_topups wt
+         INNER JOIN app_users u ON u.id = wt.user_id
+         WHERE wt.status IN ('approved', 'rejected')
+           AND wt.reviewed_at >= GREATEST($1::timestamptz, w.starts_at)
+           AND ${realUserPredicate("u")}
+       ) topups ON TRUE
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*)::int AS count
+         FROM provider_transactions pt
+         LEFT JOIN app_users u ON u.id = pt.user_id
+         WHERE pt.status = 'successful'
+           AND pt.paid_at >= GREATEST($1::timestamptz, w.starts_at)
+           AND (pt.user_id IS NULL OR (${realUserPredicate("u")}))
+       ) provider_payments ON TRUE
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*)::int AS count
+         FROM wallet_payout_requests wpr
+         INNER JOIN app_users u ON u.id = wpr.user_id
+         WHERE wpr.status IN ('requested', 'approved', 'paid', 'rejected', 'failed')
+           AND COALESCE(wpr.paid_at, wpr.reviewed_at, wpr.created_at) >= GREATEST($1::timestamptz, w.starts_at)
+           AND ${realUserPredicate("u")}
+       ) wallet_payouts ON TRUE
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*)::int AS count
+         FROM match_payouts mp
+         INNER JOIN app_users u ON u.id = mp.user_id
+         WHERE mp.status IN ('queued', 'completed', 'failed')
+           AND COALESCE(mp.completed_at, mp.created_at) >= GREATEST($1::timestamptz, w.starts_at)
+           AND ${realUserPredicate("u")}
+       ) match_payouts ON TRUE
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*)::int AS count
+         FROM tournament_payouts tp
+         INNER JOIN app_users u ON u.id = tp.user_id
+         WHERE tp.status IN ('queued', 'completed', 'failed')
+           AND COALESCE(tp.completed_at, tp.created_at) >= GREATEST($1::timestamptz, w.starts_at)
+           AND ${realUserPredicate("u")}
+       ) tournament_payouts ON TRUE
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*)::int AS count
+         FROM match_refunds mr
+         INNER JOIN app_users u ON u.id = mr.user_id
+         WHERE mr.status IN ('queued', 'completed', 'failed')
+           AND COALESCE(mr.completed_at, mr.created_at) >= GREATEST($1::timestamptz, w.starts_at)
+           AND ${realUserPredicate("u")}
+       ) match_refunds ON TRUE
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*)::int AS count
+         FROM tournament_refunds tr
+         INNER JOIN app_users u ON u.id = tr.user_id
+         WHERE tr.status IN ('queued', 'completed', 'failed')
+           AND COALESCE(tr.completed_at, tr.created_at) >= GREATEST($1::timestamptz, w.starts_at)
+           AND ${realUserPredicate("u")}
+       ) tournament_refunds ON TRUE
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*)::int AS count
+         FROM match_settlements ms
+         INNER JOIN app_users u ON u.id = ms.winner_user_id
+         WHERE ms.status IN ('reserved', 'payout_pending', 'completed')
+           AND ms.reserved_at >= GREATEST($1::timestamptz, w.starts_at)
+           AND ${realUserPredicate("u")}
+       ) match_prize_records ON TRUE
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*)::int AS count
+         FROM tournament_settlements ts
+         WHERE ts.status IN ('payout_pending', 'completed')
+           AND ts.reserved_at >= GREATEST($1::timestamptz, w.starts_at)
+       ) tournament_prize_records ON TRUE
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*)::int AS count
+         FROM tournament_prize_contributions tpc
+         INNER JOIN app_users u ON u.id = tpc.contributor_user_id
+         WHERE tpc.source = 'participant_entries'
+           AND tpc.status IN ('approved', 'rejected')
+           AND tpc.reviewed_at >= GREATEST($1::timestamptz, w.starts_at)
+           AND ${realUserPredicate("u")}
+       ) tournament_entry_records ON TRUE
+       ORDER BY CASE w.window_key
+         WHEN 'today' THEN 1
+         WHEN 'seven_days' THEN 2
+         ELSE 3
+       END`,
+      [revenueStart]
+    );
+
+    const visitorConversionResult = await db.query<Record<string, string | number | null>>(
+      `WITH bounds AS (
+         SELECT GREATEST($1::timestamptz, NOW() - ($2::int || ' days')::interval) AS starts_at
+       ),
+       new_users AS (
+         SELECT u.*
+         FROM app_users u, bounds b
+         WHERE u.created_at >= b.starts_at
+       ),
+       new_production_players AS (
+         SELECT u.*
+         FROM new_users u
+         WHERE ${realUserPredicate("u")}
+       ),
+       first_action_users AS (
+         SELECT DISTINCT u.id
+         FROM new_production_players u
+         WHERE EXISTS (
+           SELECT 1
+           FROM analytics_events ae
+           WHERE ae.user_id = u.id
+             AND ae.event_name <> 'screen.viewed'
+             AND ae.occurred_at >= u.created_at
+         )
+         OR EXISTS (
+           SELECT 1
+           FROM match_rooms mr
+           WHERE mr.created_by_user_id = u.id
+             AND mr.created_at >= u.created_at
+         )
+         OR EXISTS (
+           SELECT 1
+           FROM match_challenges mc
+           WHERE (mc.creator_user_id = u.id OR mc.accepted_by_user_id = u.id)
+             AND COALESCE(mc.accepted_at, mc.created_at) >= u.created_at
+         )
+         OR EXISTS (
+           SELECT 1
+           FROM match_participants mp
+           WHERE mp.user_id = u.id
+             AND mp.joined_at >= u.created_at
+         )
+         OR EXISTS (
+           SELECT 1
+           FROM tournament_entries te
+           WHERE te.captain_user_id = u.id
+             AND te.created_at >= u.created_at
+         )
+         OR EXISTS (
+           SELECT 1
+           FROM wallet_topups wt
+           WHERE wt.user_id = u.id
+             AND wt.created_at >= u.created_at
+         )
+         OR EXISTS (
+           SELECT 1
+           FROM match_result_claims mrc
+           WHERE mrc.claimant_user_id = u.id
+             AND mrc.created_at >= u.created_at
+         )
+       )
+       SELECT
+         (
+           SELECT COUNT(DISTINCT ae.session_id)::int
+           FROM analytics_events ae, bounds b
+           WHERE ae.platform = 'web'
+             AND ae.session_id IS NOT NULL
+             AND ae.occurred_at >= b.starts_at
+         ) AS web_visitors,
+         (
+           SELECT COUNT(DISTINCT ae.session_id)::int
+           FROM analytics_events ae, bounds b
+           WHERE ae.platform = 'web'
+             AND ae.user_id IS NULL
+             AND ae.session_id IS NOT NULL
+             AND ae.occurred_at >= b.starts_at
+         ) AS anonymous_web_visitors,
+         (SELECT COUNT(*)::int FROM new_users) AS signups,
+         (SELECT COUNT(*)::int FROM new_production_players) AS player_signups,
+         (
+           SELECT COUNT(*)::int
+           FROM new_production_players u
+           INNER JOIN player_profiles pp ON pp.user_id = u.id
+           WHERE pp.profile_completed_at IS NOT NULL
+             AND pp.profile_completed_at >= u.created_at
+         ) AS profile_ready_users,
+         (SELECT COUNT(*)::int FROM first_action_users) AS first_action_users`,
+      [activityStart, days]
     );
 
     const funnelResult = await db.query<Record<string, string | number | null>>(
@@ -873,6 +1233,8 @@ export const analyticsQueries = {
       kpis: mapKpis(kpiResult.rows[0]),
       revenue: revenueResult.rows.map(mapRevenue),
       revenue_depth: revenueDepthResult.rows.map(mapRevenueDepth),
+      transaction_windows: transactionWindowsResult.rows.map(mapTransactionWindow),
+      visitor_conversion: mapVisitorConversion(visitorConversionResult.rows[0]),
       funnel: mapFunnel(funnelResult.rows[0]),
       funnel_depth: mapFunnelDepth(funnelDepthResult.rows[0]),
       daily: dailyResult.rows.map((row) => ({
