@@ -1,4 +1,5 @@
 import type { Express } from "express";
+import { adminAnalyticsRouter, analyticsRouter } from "./analytics.js";
 import { adminFundingRouter } from "./adminFunding.js";
 import { adminLaddersRouter } from "./adminLadders.js";
 import { adminResultsRouter } from "./adminResults.js";
@@ -22,6 +23,7 @@ import { walletRouter } from "./wallet.js";
 export function registerRoutes(app: Express) {
   app.use("/health", healthRouter);
   app.use("/metrics", metricsRouter);
+  app.use("/analytics", analyticsRouter);
   app.use("/auth", authRouter);
   app.use("/community", communityRouter);
   app.use("/evidence", evidenceAuditRouter);
@@ -33,6 +35,7 @@ export function registerRoutes(app: Express) {
   app.use("/tournaments", tournamentsRouter);
   app.use("/wallet", walletRouter);
   app.use("/admin/funding", adminFundingRouter);
+  app.use("/admin/analytics", adminAnalyticsRouter);
   app.use("/admin/ladders", adminLaddersRouter);
   app.use("/admin/results", adminResultsRouter);
   app.use("/admin/settlements", adminSettlementsRouter);

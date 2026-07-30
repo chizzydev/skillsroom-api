@@ -321,10 +321,10 @@ export const profileQueries = {
   ): Promise<UserGameAccount> => {
     const result = await db.query<UserGameAccount>(
       `UPDATE user_game_accounts
-       SET status = $2,
+       SET status = $2::game_account_status,
            verification_notes = $3,
-           verified_by_user_id = CASE WHEN $2 = 'verified' THEN $4 ELSE NULL END,
-           verified_at = CASE WHEN $2 = 'verified' THEN NOW() ELSE NULL END,
+           verified_by_user_id = CASE WHEN $2::game_account_status = 'verified' THEN $4 ELSE NULL END,
+           verified_at = CASE WHEN $2::game_account_status = 'verified' THEN NOW() ELSE NULL END,
            updated_at = NOW()
        WHERE id = $1
        RETURNING *`,

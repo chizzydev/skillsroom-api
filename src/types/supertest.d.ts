@@ -13,8 +13,14 @@ declare module "supertest" {
     };
   };
 
+  type TestRequest = Promise<TestResponse> & {
+    set(name: string, value: string): TestRequest;
+    send(body: unknown): TestRequest;
+  };
+
   type TestAgent = {
-    get(path: string): Promise<TestResponse>;
+    get(path: string): TestRequest;
+    patch(path: string): TestRequest;
   };
 
   export default function request(app: unknown): TestAgent;
