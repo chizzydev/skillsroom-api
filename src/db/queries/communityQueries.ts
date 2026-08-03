@@ -43,6 +43,27 @@ export type CommunityLeaderboardRow = {
   podium_finishes: number;
 };
 
+export type CommunityPlayerRecentResult = {
+  match_room_id: string;
+  room_code: string;
+  title: string | null;
+  game_name: string | null;
+  result: "win" | "loss";
+  opponent_label: string;
+  completed_at: string;
+};
+
+export type CommunityPlayerTournamentPlacement = {
+  tournament_id: string;
+  slug: string;
+  title: string;
+  game_name: string | null;
+  rank: number | null;
+  points: string;
+  record: string;
+  completed_at: string | null;
+};
+
 export type CommunityLeaderboardSummary = {
   ranked_players: number;
   completed_matches: number;
@@ -701,13 +722,98 @@ export const communityQueries = {
     userId: string,
     filters: Omit<CommunityLeaderboardFilters, "limit"> = {},
     db: Queryable = dbPool
-  ): Promise<{ player: CommunityLeaderboardRow | null; nearby: CommunityLeaderboardRow[]; summary: CommunityLeaderboardSummary }> => {
+  ): Promise<{
+    player: CommunityLeaderboardRow | null;
+    nearby: CommunityLeaderboardRow[];
+    summary: CommunityLeaderboardSummary;
+    recent_results: CommunityPlayerRecentResult[];
+    tournament_placements: CommunityPlayerTournamentPlacement[];
+  }> => {
     const result = await communityQueries.leaderboard({ ...filters, limit: 100 }, db);
     const player = result.leaderboard.find((row) => row.user_id === userId) ?? null;
-    if (!player) return { player: null, nearby: [], summary: result.summary };
+    if (!player) {
+      return { player: null, nearby: [], summary: result.summary, recent_results: [], tournament_placements: [] };
+    }
 
+    const [recentResults, tournamentPlacements] = await Promise.all([
+      communityQueries.publicPlayerRecentResults(userId, db),
+      communityQueries.publicPlayerTournamentPlacements(userId, db)
+    ]);
     const nearby = result.leaderboard.filter((row) => Math.abs(row.rank - player.rank) <= 2);
-    return { player, nearby, summary: result.summary };
+    return { player, nearby, summary: result.summary, recent_results: recentResults, tournament_placements: tournamentPlacements };
+  },
+
+  publicPlayerRecentResults: async (
+    userId: string,
+    db: Queryable = dbPool
+  ): Promise<CommunityPlayerRecentResult[]> => {
+    const result = await db.query<CommunityPlayerRecentResult>(
+      `SELECT
+         mr.id::text AS match_room_id,
+         mr.room_code,
+         mr.title,
+         g.name AS game_name,
+         CASE WHEN ms.winner_user_id = $1 THEN 'win' ELSE 'loss' END AS result,
+         CASE
+           WHEN opponent_user.status = 'active'
+            AND COALESCE(opponent_user.moderation_status, 'clear') NOT IN ('restricted', 'suspended', 'banned')
+            AND opponent_profile.visibility = 'public'
+            AND opponent_profile.profile_completed_at IS NOT NULL
+             THEN COALESCE(opponent_profile.display_name, opponent_profile.username, 'Skillsroom player')
+           ELSE 'Skillsroom player'
+         END AS opponent_label,
+         COALESCE(ms.completed_at, ms.reserved_at, mr.updated_at)::text AS completed_at
+       FROM match_rooms mr
+       INNER JOIN games g ON g.id = mr.game_id
+       INNER JOIN match_participants player_participant
+         ON player_participant.match_room_id = mr.id
+        AND player_participant.user_id = $1
+        AND player_participant.participant_status = 'joined'
+       INNER JOIN match_settlements ms ON ms.match_room_id = mr.id
+       LEFT JOIN match_participants opponent_participant
+         ON opponent_participant.match_room_id = mr.id
+        AND opponent_participant.user_id <> $1
+        AND opponent_participant.participant_status = 'joined'
+       LEFT JOIN app_users opponent_user ON opponent_user.id = opponent_participant.user_id
+       LEFT JOIN player_profiles opponent_profile ON opponent_profile.user_id = opponent_participant.user_id
+       WHERE mr.status = 'completed'
+         AND ms.status IN ('reserved', 'payout_pending', 'completed')
+       ORDER BY COALESCE(ms.completed_at, ms.reserved_at, mr.updated_at) DESC
+       LIMIT 6`,
+      [userId]
+    );
+    return result.rows;
+  },
+
+  publicPlayerTournamentPlacements: async (
+    userId: string,
+    db: Queryable = dbPool
+  ): Promise<CommunityPlayerTournamentPlacement[]> => {
+    const result = await db.query<CommunityPlayerTournamentPlacement>(
+      `SELECT
+         t.id::text AS tournament_id,
+         t.slug,
+         t.title,
+         g.name AS game_name,
+         ts.rank,
+         ts.points::text AS points,
+         CONCAT(ts.wins, '-', ts.losses, '-', ts.draws) AS record,
+         COALESCE(t.ends_at, t.updated_at)::text AS completed_at
+       FROM tournament_entries te
+       INNER JOIN tournaments t ON t.id = te.tournament_id
+       LEFT JOIN games g ON g.id = t.game_id
+       INNER JOIN tournament_standings ts
+         ON ts.tournament_id = t.id
+        AND ts.entry_id = te.id
+        AND ts.stage_id IS NULL
+       WHERE te.captain_user_id = $1
+         AND t.status = 'completed'
+         AND te.status IN ('registered', 'checked_in', 'seeded', 'active', 'eliminated')
+       ORDER BY COALESCE(ts.rank, 9999) ASC, COALESCE(t.ends_at, t.updated_at) DESC
+       LIMIT 6`,
+      [userId]
+    );
+    return result.rows;
   },
 
   listPublicTournamentHighlights: async (limit = 8, db: Queryable = dbPool): Promise<CommunityTournamentHighlightCard[]> => {
