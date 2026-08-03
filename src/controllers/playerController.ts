@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 import { playerHomeService } from "../services/playerHomeService.js";
 import { AppError } from "../utils/AppError.js";
 import { ok } from "../utils/apiResponse.js";
+import { sendCachedOk } from "../utils/httpCache.js";
 
 function requireUser(req: Request) {
   if (!req.authUser) {
@@ -13,7 +14,7 @@ function requireUser(req: Request) {
 
 export const playerController = {
   homeSummary: async (req: Request, res: Response) => {
-    res.json(ok(await playerHomeService.summary(requireUser(req))));
+    sendCachedOk(req, res, await playerHomeService.summary(requireUser(req)), "private-summary");
   },
 
   engagement: async (req: Request, res: Response) => {

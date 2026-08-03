@@ -3,6 +3,7 @@ import { matchRoomService } from "../services/matchRoomService.js";
 import type { MatchRoomStatus } from "../types/domain.js";
 import { AppError } from "../utils/AppError.js";
 import { ok } from "../utils/apiResponse.js";
+import { sendCachedOk, setCache } from "../utils/httpCache.js";
 
 function requiredParam(value: unknown, name: string) {
   if (typeof value !== "string") {
@@ -25,23 +26,24 @@ export const matchRoomController = {
     const actor = requireUser(req);
     const status = req.query.status as MatchRoomStatus | undefined;
     if (req.query.view === "list") {
-      res.json(ok(await matchRoomService.listLobbySummaryPage(
+      sendCachedOk(req, res, await matchRoomService.listLobbySummaryPage(
         {
           status,
           cursor: req.query.cursor as string | undefined,
-          limit: req.query.limit as number | undefined
+          limit: req.query.limit ? Number(req.query.limit) : undefined
         },
         actor
-      )));
+      ), "private-summary");
       return;
     }
 
+    setCache(res, "sensitive");
     const rooms = await matchRoomService.listLobby(status, actor);
     res.json(ok({ rooms, next_cursor: null }));
   },
 
   statusCounts: async (req: Request, res: Response) => {
-    res.json(ok({ counts: await matchRoomService.lobbyStatusCounts(requireUser(req)) }));
+    sendCachedOk(req, res, { counts: await matchRoomService.lobbyStatusCounts(requireUser(req)) }, "private-summary");
   },
 
   listChallenges: async (req: Request, res: Response) => {
@@ -62,9 +64,10 @@ export const matchRoomController = {
   summary: async (req: Request, res: Response) => {
     const id = requiredParam(req.params.id, "id");
     if (req.query.view === "shell") {
-      res.json(ok(await matchRoomService.getShell(id)));
+      sendCachedOk(req, res, await matchRoomService.getShell(id), "private-summary");
       return;
     }
+    setCache(res, "sensitive");
     res.json(ok(await matchRoomService.getSummary(id)));
   },
 

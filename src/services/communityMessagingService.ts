@@ -35,7 +35,9 @@ const MESSAGE_LIST_SIDE_EFFECT_THROTTLE_MS = 10_000;
 const CHAT_SIDE_EFFECT_CONCURRENCY = 1;
 const CHAT_READ_CACHE_TTL_MS = 30_000;
 const CHAT_PERSONALIZED_READ_CACHE_TTL_MS = 15_000;
+const CHAT_HEARTBEAT_WRITE_THROTTLE_MS = 45_000;
 const messageListSideEffectRuns = new Map<string, number>();
+const presenceHeartbeatWrites = new Map<string, number>();
 const presenceCountCache = new Map<string, { onlineCount: number; updatedAt: number }>();
 const channelMemberIdsCache = new Map<string, { userIds: string[]; updatedAt: number }>();
 const channelListCache = new Map<string, { expiresAt: number; value: ChatChannel[] }>();
@@ -199,6 +201,24 @@ function cachedPresenceSummary(channel: ChatChannel) {
       ? channel.online_count
       : 0;
   return { online_count: onlineCount, active: [], typing: [] };
+}
+
+function shouldWritePresenceHeartbeat(channelId: string, userId: string, now = Date.now()) {
+  const key = `${channelId}:${userId}`;
+  const previous = presenceHeartbeatWrites.get(key);
+  if (previous && now - previous < CHAT_HEARTBEAT_WRITE_THROTTLE_MS) return false;
+  presenceHeartbeatWrites.set(key, now);
+  if (presenceHeartbeatWrites.size > 10_000) {
+    const expiry = now - 5 * 60_000;
+    for (const [entryKey, lastSeenAt] of presenceHeartbeatWrites) {
+      if (lastSeenAt < expiry) presenceHeartbeatWrites.delete(entryKey);
+    }
+  }
+  return true;
+}
+
+function forgetPresenceHeartbeat(channelId: string, userId: string) {
+  presenceHeartbeatWrites.delete(`${channelId}:${userId}`);
 }
 
 async function cachedChannelMemberUserIds(channelId: string) {
@@ -1892,11 +1912,18 @@ export const communityMessagingService = {
       assertActiveChatActor(actor);
       const { channel } = await requireChannelAccess(channelIdOrSlug, actor, client, { enrichChannel: false, autoJoin: false });
       const summary = cachedPresenceSummary(channel);
-      enqueueChatSideEffect(async () => {
-        await communityMessagingQueries.upsertPresence({ channelId: channel.id, userId: actor.id, metadata: { source: "heartbeat" } });
-        const after = await communityMessagingQueries.presenceCounts(channel.id);
-        cachePresenceCount(channel.id, after.online_count);
-      });
+      if (shouldWritePresenceHeartbeat(channel.id, actor.id)) {
+        enqueueChatSideEffect(async () => {
+          try {
+            await communityMessagingQueries.upsertPresence({ channelId: channel.id, userId: actor.id, metadata: { source: "heartbeat" } });
+            const after = await communityMessagingQueries.presenceCounts(channel.id);
+            cachePresenceCount(channel.id, after.online_count);
+          } catch (error) {
+            forgetPresenceHeartbeat(channel.id, actor.id);
+            throw error;
+          }
+        });
+      }
       return { channel, presence: summary };
     } finally {
       client.release();

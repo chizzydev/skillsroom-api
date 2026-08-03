@@ -36,6 +36,10 @@ function decodedHeader(value: unknown) {
   }
 }
 
+const realtimeActivePollDelayMs = 250;
+const realtimeIdlePollDelayMs = 5_000;
+const realtimeHeartbeatIntervalMs = 25_000;
+
 export const communityController = {
   chatPerformanceMetrics: async (_req: Request, res: Response) => {
     res.json(ok(await chatPerformanceMetricsService.snapshot()));
@@ -49,6 +53,7 @@ export const communityController = {
     const limit = req.query.limit ? Number(req.query.limit) : 100;
     let closed = false;
     let countedClosed = false;
+    let lastHeartbeatAt = 0;
     chatPerformanceMetricsService.sseOpened();
 
     const closeStream = () => {
@@ -88,11 +93,15 @@ export const communityController = {
           cursor = event.id;
         }
       } else {
-        writeEvent("heartbeat", { cursor, at: new Date().toISOString() });
+        const now = Date.now();
+        if (now - lastHeartbeatAt >= realtimeHeartbeatIntervalMs) {
+          lastHeartbeatAt = now;
+          writeEvent("heartbeat", { cursor, at: new Date(now).toISOString() });
+        }
       }
 
       if (closed) break;
-      await new Promise((resolve) => setTimeout(resolve, events.length ? 250 : 1500));
+      await new Promise((resolve) => setTimeout(resolve, events.length ? realtimeActivePollDelayMs : realtimeIdlePollDelayMs));
     }
 
     res.end();

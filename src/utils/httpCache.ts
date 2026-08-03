@@ -7,7 +7,7 @@ type CachePreset = "public-short" | "public-medium" | "private-summary" | "sensi
 const cacheControlByPreset: Record<CachePreset, string> = {
   "public-short": "public, max-age=30, stale-while-revalidate=120",
   "public-medium": "public, max-age=300, stale-while-revalidate=900",
-  "private-summary": "private, max-age=15, stale-while-revalidate=45",
+  "private-summary": "private, max-age=60, stale-while-revalidate=180",
   sensitive: "no-store, private"
 };
 
