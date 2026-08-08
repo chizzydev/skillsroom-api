@@ -50,7 +50,7 @@ export const communityController = {
     const requestedCursor = typeof req.query.cursor === "string" ? req.query.cursor : null;
     const lastEventId = typeof req.headers["last-event-id"] === "string" ? req.headers["last-event-id"] : null;
     let cursor = requestedCursor ?? lastEventId ?? null;
-    const limit = req.query.limit ? Number(req.query.limit) : 100;
+    const limit = req.query.limit ? Number(req.query.limit) : 50;
     let closed = false;
     let countedClosed = false;
     let lastHeartbeatAt = 0;

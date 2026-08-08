@@ -36,6 +36,6 @@ export const evidenceAccessAuditSchema = z.object({
 });
 
 export const evidenceAuditQuerySchema = z.object({
-  limit: z.coerce.number().int().min(1).max(200).optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
   file_name: z.string().min(1).max(180).optional()
 });

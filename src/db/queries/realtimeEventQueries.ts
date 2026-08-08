@@ -83,10 +83,10 @@ export const realtimeEventQueries = {
   listVisibleSince: async (
     actor: AuthenticatedUser,
     afterId?: string | null,
-    limit = 100,
+    limit = 50,
     db: Queryable = dbPool
   ): Promise<RealtimeEvent[]> => {
-    const safeLimit = Math.min(Math.max(limit, 1), 200);
+    const safeLimit = Math.min(Math.max(limit, 1), 100);
     const result = await db.query<RealtimeEvent>(
       `SELECT *
        FROM realtime_events

@@ -1,9 +1,14 @@
 import { processDueChatAnnouncements } from "../services/communityMessagingService.js";
 import { logger } from "../utils/logger.js";
 
-const INTERVAL_MS = 15_000;
+const INTERVAL_MS = 60_000;
+
+let started = false;
 
 export function startScheduledChatAnnouncementWorker() {
+  if (started) return;
+  started = true;
+
   let running = false;
   const run = async () => {
     if (running) return;

@@ -249,7 +249,7 @@ export const paymentCollectionQueries = {
          AND ($4::timestamptz IS NULL OR created_at < $4)
        ORDER BY created_at DESC
        LIMIT $3`,
-      [filters.userId ?? null, filters.status ?? null, filters.limit ?? 100, filters.cursor ?? null]
+      [filters.userId ?? null, filters.status ?? null, filters.limit ?? 25, filters.cursor ?? null]
     );
     return result.rows.map(mapPaymentIntent);
   },
@@ -269,7 +269,7 @@ export const paymentCollectionQueries = {
         filters.paymentIntentId ?? null,
         filters.userId ?? null,
         filters.status ?? null,
-        filters.limit ?? 100
+        filters.limit ?? 25
       ]
     );
     return result.rows.map(mapProviderTransaction);
@@ -333,7 +333,7 @@ export const paymentCollectionQueries = {
          AND ($2::payment_webhook_event_status IS NULL OR status = $2)
        ORDER BY received_at DESC
        LIMIT $3`,
-      [filters.providerCode ?? null, filters.status ?? null, filters.limit ?? 100]
+      [filters.providerCode ?? null, filters.status ?? null, filters.limit ?? 25]
     );
     return result.rows.map(mapPaymentWebhookEvent);
   }

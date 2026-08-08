@@ -311,7 +311,7 @@ export const walletQueries = {
          AND ($3::uuid IS NULL OR source_id = $3)
        ORDER BY created_at DESC
        LIMIT $4`,
-      [filters.userId ?? null, filters.sourceType ?? null, filters.sourceId ?? null, filters.limit ?? 100]
+      [filters.userId ?? null, filters.sourceType ?? null, filters.sourceId ?? null, filters.limit ?? 25]
     );
     return result.rows.map(mapLedgerEntry);
   },
@@ -427,7 +427,7 @@ export const walletQueries = {
          AND ($4::timestamptz IS NULL OR created_at < $4)
        ORDER BY created_at DESC
        LIMIT $3`,
-      [filters.userId ?? null, filters.status ?? null, filters.limit ?? 100, filters.cursor ?? null]
+      [filters.userId ?? null, filters.status ?? null, filters.limit ?? 25, filters.cursor ?? null]
     );
     return result.rows.map(mapTopup);
   },
@@ -639,7 +639,7 @@ export const walletQueries = {
          AND ($3::uuid IS NULL OR source_id = $3)
        ORDER BY created_at DESC
        LIMIT $4`,
-      [filters.userId ?? null, filters.sourceType ?? null, filters.sourceId ?? null, filters.limit ?? 100]
+      [filters.userId ?? null, filters.sourceType ?? null, filters.sourceId ?? null, filters.limit ?? 25]
     );
     return result.rows.map(mapHold);
   },
@@ -753,7 +753,7 @@ export const walletQueries = {
          AND ($4::timestamptz IS NULL OR created_at < $4)
        ORDER BY created_at DESC
        LIMIT $3`,
-      [filters.userId ?? null, filters.status ?? null, filters.limit ?? 100, filters.cursor ?? null]
+      [filters.userId ?? null, filters.status ?? null, filters.limit ?? 25, filters.cursor ?? null]
     );
     return result.rows.map(mapPayoutRequest);
   },

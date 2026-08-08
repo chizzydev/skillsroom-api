@@ -42,6 +42,13 @@ type RealtimeUsersPayload = RealtimePayload & {
 const workerId = `${process.pid}:${randomUUID()}`;
 const LADDER_DAILY_CATCHUP_WINDOWS = 14;
 const LADDER_WEEKLY_CATCHUP_WINDOWS = 8;
+const LADDER_JOB_ENSURE_INTERVAL_MS = 15 * 60_000;
+const RESULT_DEADLINE_SWEEP_INTERVAL_MS = 60_000;
+const STALE_JOB_RELEASE_INTERVAL_MS = 60_000;
+
+let lastLadderJobEnsureAt = 0;
+let lastResultDeadlineSweepAt = 0;
+let lastStaleJobReleaseAt = 0;
 
 function payloadObject(value: unknown): JsonRecord {
   return value && typeof value === "object" && !Array.isArray(value) ? value as JsonRecord : {};
@@ -340,6 +347,40 @@ async function ensureLadderSnapshotRefreshJobs() {
   return { enqueued };
 }
 
+async function ensureLadderSnapshotRefreshJobsIfDue(force = false) {
+  const now = Date.now();
+  if (!force && lastLadderJobEnsureAt && now - lastLadderJobEnsureAt < LADDER_JOB_ENSURE_INTERVAL_MS) {
+    return { enqueued: 0, skipped: true };
+  }
+
+  const result = await ensureLadderSnapshotRefreshJobs();
+  lastLadderJobEnsureAt = now;
+  return { ...result, skipped: false };
+}
+
+async function sweepResultDeadlinesIfDue(limit: number) {
+  const now = Date.now();
+  if (lastResultDeadlineSweepAt && now - lastResultDeadlineSweepAt < RESULT_DEADLINE_SWEEP_INTERVAL_MS) {
+    return { checked: 0, marked: 0, skipped: true };
+  }
+
+  const { resultReviewService } = await import("./resultReviewService.js");
+  const result = await resultReviewService.sweepOverdueSubmittedClaims(Math.max(5, Math.min(limit, 25)));
+  lastResultDeadlineSweepAt = now;
+  return { ...result, skipped: false };
+}
+
+async function releaseStaleJobsIfDue() {
+  const now = Date.now();
+  if (lastStaleJobReleaseAt && now - lastStaleJobReleaseAt < STALE_JOB_RELEASE_INTERVAL_MS) {
+    return { released: 0, skipped: true };
+  }
+
+  const released = await internalJobQueries.releaseStaleRunning(180);
+  lastStaleJobReleaseAt = now;
+  return { released, skipped: false };
+}
+
 export const internalJobService = {
   enqueue: internalJobQueries.enqueue,
 
@@ -390,8 +431,8 @@ export const internalJobService = {
     limit = 25,
     options: { kinds?: InternalJobKind[]; ensureLadderSnapshots?: boolean; sweepResultDeadlines?: boolean } = {}
   ) => {
-    if (options.ensureLadderSnapshots ?? true) await ensureLadderSnapshotRefreshJobs();
-    await internalJobQueries.releaseStaleRunning(180);
+    if (options.ensureLadderSnapshots ?? true) await ensureLadderSnapshotRefreshJobsIfDue();
+    await releaseStaleJobsIfDue();
     const jobs = await internalJobQueries.claimDue({ limit, workerId, kinds: options.kinds });
     let processed = 0;
     for (const job of jobs) {
@@ -412,8 +453,7 @@ export const internalJobService = {
     }
     let overdueClaimsMarked = 0;
     if (options.sweepResultDeadlines ?? true) {
-      const { resultReviewService } = await import("./resultReviewService.js");
-      const overdueSweep = await resultReviewService.sweepOverdueSubmittedClaims(Math.max(5, Math.min(limit, 25)));
+      const overdueSweep = await sweepResultDeadlinesIfDue(limit);
       overdueClaimsMarked = overdueSweep.marked;
     }
     return { processed, overdueClaimsMarked };

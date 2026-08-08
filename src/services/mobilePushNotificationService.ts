@@ -20,6 +20,7 @@ type ExpoPushResponse = {
 };
 
 let processing = false;
+let kickTimer: ReturnType<typeof setTimeout> | null = null;
 
 function chunks<T>(items: T[], size: number) {
   const grouped: T[][] = [];
@@ -162,10 +163,14 @@ export const mobilePushNotificationService = {
   },
 
   kick: () => {
-    setTimeout(() => {
+    if (kickTimer) return;
+
+    kickTimer = setTimeout(() => {
+      kickTimer = null;
       void mobilePushNotificationService.processPending().catch((error) => {
         logger.warn({ err: error }, "Mobile push outbox processing failed.");
       });
     }, 1500);
+    kickTimer.unref?.();
   }
 };

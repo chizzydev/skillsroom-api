@@ -18,19 +18,19 @@ export const submitWalletTopupSchema = z.object({
 
 export const listWalletTopupsQuerySchema = z.object({
   status: z.enum(["submitted", "approved", "rejected", "cancelled"]).optional(),
-  limit: z.coerce.number().int().min(1).max(200).default(100)
+  limit: z.coerce.number().int().min(1).max(50).default(25)
 });
 
 export const listWalletPayoutsQuerySchema = z.object({
   status: z.enum(["requested", "approved", "paid", "rejected", "cancelled", "failed"]).optional(),
-  limit: z.coerce.number().int().min(1).max(200).default(100)
+  limit: z.coerce.number().int().min(1).max(50).default(25)
 });
 
 export const walletDashboardQuerySchema = z.object({
   user_id: z.string().trim().min(1).max(160).optional(),
   match_room_id: z.string().uuid().optional(),
   tournament_id: z.string().uuid().optional(),
-  limit: z.coerce.number().int().min(1).max(200).default(100)
+  limit: z.coerce.number().int().min(1).max(50).default(25)
 });
 
 export const walletTopupParamsSchema = z.object({

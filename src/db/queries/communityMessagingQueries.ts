@@ -2509,7 +2509,7 @@ export const communityMessagingQueries = {
        ORDER BY
          CASE r.status WHEN 'pending' THEN 0 ELSE 1 END,
          r.created_at DESC
-       LIMIT 100`,
+       LIMIT 50`,
       [userId]
     );
     return result.rows;
@@ -2532,7 +2532,7 @@ export const communityMessagingQueries = {
        ORDER BY
          CASE r.status WHEN 'pending' THEN 0 ELSE 1 END,
          r.created_at DESC
-       LIMIT 150`
+       LIMIT 50`
     );
     return result.rows;
   },
@@ -2588,7 +2588,7 @@ export const communityMessagingQueries = {
        LEFT JOIN player_profiles blocked_profile ON blocked_profile.user_id = b.blocked_user_id
        WHERE b.blocker_user_id = $1
        ORDER BY b.created_at DESC
-       LIMIT 100`,
+       LIMIT 50`,
       [userId]
     );
     return result.rows;
@@ -2739,7 +2739,7 @@ export const communityMessagingQueries = {
        LEFT JOIN player_profiles blocker_profile ON blocker_profile.user_id = b.blocker_user_id
        LEFT JOIN player_profiles blocked_profile ON blocked_profile.user_id = b.blocked_user_id
        ORDER BY b.created_at DESC
-       LIMIT 100`
+       LIMIT 50`
     );
     return result.rows;
   },
@@ -2777,7 +2777,7 @@ export const communityMessagingQueries = {
        ORDER BY
          CASE e.event_type WHEN 'message_reported' THEN 0 ELSE 1 END,
          e.created_at DESC
-       LIMIT 150`
+       LIMIT 50`
     );
     return result.rows;
   },

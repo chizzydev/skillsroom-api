@@ -374,7 +374,7 @@ export const communityQueries = {
        WHERE user_id = $1
          AND ($2::notification_status IS NULL OR status = $2)
        ORDER BY created_at DESC
-       LIMIT 100`,
+       LIMIT 50`,
       [userId, status ?? null]
     );
     return result.rows;
@@ -542,7 +542,7 @@ export const communityQueries = {
        WHERE room_invites.invitee_user_id = $1
          AND ($2::room_invite_status IS NULL OR room_invites.status = $2)
        ORDER BY room_invites.created_at DESC
-       LIMIT 100`,
+       LIMIT 50`,
       [userId, status ?? null]
     );
     return result.rows;
@@ -626,7 +626,7 @@ export const communityQueries = {
       `SELECT * FROM activity_feed_items
        WHERE visibility = 'public'
        ORDER BY created_at DESC
-       LIMIT 100`
+       LIMIT 50`
     );
     return result.rows;
   },

@@ -92,7 +92,7 @@ export const walletController = {
   topupQueue: async (req: Request, res: Response) => {
     const topups = await walletQueries.listTopups({
       status: req.query.status as WalletTopupStatus | undefined,
-      limit: req.query.limit ? Number(req.query.limit) : undefined
+      limit: req.query.limit ? Number(req.query.limit) : 25
     });
     res.json(ok({ topups }));
   },
@@ -111,7 +111,7 @@ export const walletController = {
   payoutQueue: async (req: Request, res: Response) => {
     const payoutRequests = await walletQueries.listPayoutRequests({
       status: req.query.status as WalletPayoutRequestStatus | undefined,
-      limit: req.query.limit ? Number(req.query.limit) : undefined
+      limit: req.query.limit ? Number(req.query.limit) : 25
     });
     res.json(ok({ payout_requests: payoutRequests }));
   },
@@ -129,7 +129,7 @@ export const walletController = {
   },
 
   dashboard: async (req: Request, res: Response) => {
-    const limit = req.query.limit ? Number(req.query.limit) : 100;
+    const limit = req.query.limit ? Number(req.query.limit) : 25;
     const [
       pendingTopups,
       pendingPaymentIntents,

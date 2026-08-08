@@ -81,7 +81,7 @@ export const securityEventQueries = {
          AND ($3::text IS NULL OR metadata->>'file_name' = $3)
        ORDER BY created_at DESC
        LIMIT $2`,
-      [`${input.eventPrefix}%`, input.limit ?? 100, input.fileName ?? null]
+      [`${input.eventPrefix}%`, input.limit ?? 50, input.fileName ?? null]
     );
 
     return result.rows;

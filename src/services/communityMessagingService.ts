@@ -1030,42 +1030,6 @@ async function latestListPayload(
   }
 }
 
-function prewarmChatBootstrapChannels(channels: ChatChannel[], activeChannel: ChatChannel, actor: AuthenticatedUser, limit: number) {
-  const candidates = channels
-    .filter((channel) => channel.id !== activeChannel.id && canUseChannel(channel))
-    .sort((left, right) => {
-      if (left.slug === GLOBAL_LOBBY_SLUG) return -1;
-      if (right.slug === GLOBAL_LOBBY_SLUG) return 1;
-      return (right.unread_count ?? 0) - (left.unread_count ?? 0);
-    })
-    .slice(0, 2);
-
-  for (const channel of candidates) {
-    void latestListPayload(channel, actor, limit).catch((error) => {
-      logger.debug({ err: error, channelId: channel.id, userId: actor.id }, "Chat bootstrap prewarm skipped.");
-    });
-  }
-}
-
-function prewarmOlderMessagePage(channel: ChatChannel, actor: AuthenticatedUser, limit: number, olderCursor: string | null) {
-  const cursor = decodeMessageCursor(olderCursor);
-  if (!cursor) return;
-  void latestListPayload(channel, actor, limit, dbPool, {
-    cursorCreatedAt: cursor.created_at,
-    cursorId: cursor.id
-  }).catch((error) => {
-    logger.debug({ err: error, channelId: channel.id, userId: actor.id }, "Chat older-page prewarm skipped.");
-  });
-}
-
-function scheduleChatBootstrapPrewarm(channels: ChatChannel[], activeChannel: ChatChannel, actor: AuthenticatedUser, limit: number, olderCursor: string | null) {
-  const timer = setTimeout(() => {
-    prewarmOlderMessagePage(activeChannel, actor, limit, olderCursor);
-    prewarmChatBootstrapChannels(channels, activeChannel, actor, limit);
-  }, 0);
-  timer.unref?.();
-}
-
 async function searchListPayload(
   channel: ChatChannel,
   actor: AuthenticatedUser,
@@ -1337,7 +1301,6 @@ export const communityMessagingService = {
     const listView = input.view === "list";
     if (listView) {
       const payload = await latestListPayload(activeChannel, actor, limit);
-      scheduleChatBootstrapPrewarm(channels, activeChannel, actor, limit, payload.page_info.older_cursor);
       const responseChannel = { ...activeChannel, unread_count: 0 };
       return {
         current_user: {

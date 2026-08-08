@@ -12,7 +12,7 @@ export const realtimeStreamQuerySchema = z.object({
     .trim()
     .regex(/^\d+$/, "Cursor must be a numeric event id.")
     .optional(),
-  limit: z.coerce.number().int().min(1).max(200).optional()
+  limit: z.coerce.number().int().min(1).max(100).optional()
 });
 
 export const chatChannelParamsSchema = z.object({

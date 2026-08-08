@@ -303,7 +303,7 @@ export const profileQueries = {
            ELSE 3
          END,
          ga.updated_at DESC
-       LIMIT 100`,
+       LIMIT 50`,
       [status ?? null]
     );
 

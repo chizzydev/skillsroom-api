@@ -53,7 +53,7 @@ export const riskQueries = {
        ORDER BY
          CASE severity WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 ELSE 4 END,
          created_at DESC
-       LIMIT 100`,
+       LIMIT 50`,
       [status ?? null]
     );
     return result.rows;
@@ -131,7 +131,7 @@ export const riskQueries = {
     const result = await db.query<ModerationAction>(
       `SELECT * FROM moderation_actions
        ORDER BY created_at DESC
-       LIMIT 100`
+       LIMIT 50`
     );
     return result.rows;
   },
@@ -206,7 +206,7 @@ export const riskQueries = {
        ORDER BY
          CASE severity WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 ELSE 4 END,
          created_at DESC
-       LIMIT 100`,
+       LIMIT 50`,
       [status]
     );
     return result.rows;
