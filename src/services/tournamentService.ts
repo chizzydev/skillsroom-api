@@ -5666,8 +5666,8 @@ export const tournamentService = {
     }
   },
 
-  listContributionQueue: async (status?: TournamentContributionStatus) =>
-    tournamentQueries.listPrizeContributions(status),
+  listContributionQueue: async (status?: TournamentContributionStatus, limit?: number) =>
+    tournamentQueries.listPrizeContributions(status, limit),
 
   reviewContribution: async (input: ReviewContributionInput): Promise<{ contribution: TournamentPrizeContribution }> => {
     const client = await dbPool.connect();
@@ -7678,9 +7678,12 @@ export const tournamentService = {
     }
   },
 
-  listSettlements: async (status?: TournamentSettlementStatus) => tournamentQueries.listTournamentSettlements(status),
-  listPayouts: async (status?: TournamentPayoutStatus) => tournamentQueries.listTournamentPayouts(status),
-  listRefunds: async (status?: TournamentRefundStatus) => tournamentQueries.listTournamentRefunds(status),
+  listSettlements: async (status?: TournamentSettlementStatus, limit?: number) =>
+    tournamentQueries.listTournamentSettlements(status, limit),
+  listPayouts: async (status?: TournamentPayoutStatus, limit?: number) =>
+    tournamentQueries.listTournamentPayouts(status, limit),
+  listRefunds: async (status?: TournamentRefundStatus, limit?: number) =>
+    tournamentQueries.listTournamentRefunds(status, limit),
 
   applyCumulativeScores: async (input: ApplyCumulativeScoresInput) => {
     if (!isOperator(input.actor)) {

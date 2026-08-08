@@ -460,7 +460,8 @@ export const manualFundingService = {
     };
   },
 
-  listFundingQueue: async (status?: ManualFundingSubmissionStatus) => fundingQueries.listSubmissions(status),
+  listFundingQueue: async (status?: ManualFundingSubmissionStatus, limit?: number) =>
+    fundingQueries.listSubmissions(status, limit),
 
   reviewFunding: async (input: ReviewFundingInput) => {
     const client = await dbPool.connect();

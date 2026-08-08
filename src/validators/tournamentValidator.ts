@@ -216,7 +216,8 @@ export const submitTournamentContributionSchema = z.object({
 export const payTournamentEntryWithBalanceSchema = z.object({}).strict();
 
 export const listTournamentContributionsQuerySchema = z.object({
-  status: z.enum(["planned", "submitted", "approved", "rejected", "cancelled", "refunded"]).optional()
+  status: z.enum(["planned", "submitted", "approved", "rejected", "cancelled", "refunded"]).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(25)
 });
 
 export const tournamentContributionParamsSchema = z.object({

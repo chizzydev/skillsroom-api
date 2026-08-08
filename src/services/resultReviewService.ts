@@ -1303,7 +1303,7 @@ export const resultReviewService = {
     }
   },
 
-  listResultQueue: async (status?: ResultClaimStatus) => resultQueries.listClaims(status),
+  listResultQueue: async (status?: ResultClaimStatus, limit?: number) => resultQueries.listClaims(status, limit),
 
   sendSubmittedClaimResponseReminder: async (claimId: string) => {
     const client = await dbPool.connect();

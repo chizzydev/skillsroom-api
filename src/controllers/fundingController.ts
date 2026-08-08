@@ -57,7 +57,8 @@ export const fundingController = {
 
   queue: async (req: Request, res: Response) => {
     const submissions = await manualFundingService.listFundingQueue(
-      req.query.status as ManualFundingSubmissionStatus | undefined
+      req.query.status as ManualFundingSubmissionStatus | undefined,
+      Number(req.query.limit ?? 25)
     );
     res.json(ok({ submissions }));
   },

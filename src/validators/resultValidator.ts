@@ -34,7 +34,8 @@ export const respondToResultClaimSchema = z.object({
 export const listResultClaimsQuerySchema = z.object({
   status: z
     .enum(["submitted", "opponent_agreed", "opponent_disputed", "admin_approved", "admin_rejected", "withdrawn"])
-    .optional()
+    .optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(25)
 });
 
 export const resultClaimParamsSchema = z.object({

@@ -43,7 +43,8 @@ export const submitManualFundingSchema = z.object({
 export const payRoomWithBalanceSchema = z.object({}).strict();
 
 export const listFundingSubmissionsQuerySchema = z.object({
-  status: z.enum(["submitted", "approved", "rejected", "cancelled"]).optional()
+  status: z.enum(["submitted", "approved", "rejected", "cancelled"]).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(25)
 });
 
 export const fundingSubmissionParamsSchema = z.object({

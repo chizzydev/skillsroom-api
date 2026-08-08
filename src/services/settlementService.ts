@@ -1237,10 +1237,10 @@ export const settlementService = {
     );
   },
 
-  listSettlements: async (status?: SettlementStatus) => {
+  listSettlements: async (status?: SettlementStatus, limit?: number) => {
     await reconcilePendingSettlements();
-    return settlementQueries.listSettlements(status);
+    return settlementQueries.listSettlements(status, limit);
   },
-  listPayouts: async (status?: PayoutStatus) => settlementQueries.listPayouts(status),
-  listRefunds: async (status?: RefundStatus) => settlementQueries.listRefunds(status)
+  listPayouts: async (status?: PayoutStatus, limit?: number) => settlementQueries.listPayouts(status, limit),
+  listRefunds: async (status?: RefundStatus, limit?: number) => settlementQueries.listRefunds(status, limit)
 };

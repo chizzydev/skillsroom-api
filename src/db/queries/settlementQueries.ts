@@ -382,7 +382,7 @@ export const settlementQueries = {
     return row;
   },
 
-  listPayouts: async (status?: PayoutStatus, db: Queryable = dbPool): Promise<MatchPayout[]> => {
+  listPayouts: async (status?: PayoutStatus, limit = 25, db: Queryable = dbPool): Promise<MatchPayout[]> => {
     const result = await db.query<MatchPayout>(
       `SELECT
          p.*,
@@ -408,13 +408,13 @@ export const settlementQueries = {
        ) ga ON TRUE
        WHERE ($1::payout_status IS NULL OR p.status = $1)
        ORDER BY p.created_at DESC
-       LIMIT 100`,
-      [status ?? null]
+       LIMIT $2`,
+      [status ?? null, limit]
     );
     return result.rows;
   },
 
-  listRefunds: async (status?: RefundStatus, db: Queryable = dbPool): Promise<MatchRefund[]> => {
+  listRefunds: async (status?: RefundStatus, limit = 25, db: Queryable = dbPool): Promise<MatchRefund[]> => {
     const result = await db.query<MatchRefund>(
       `SELECT
          rf.*,
@@ -438,13 +438,13 @@ export const settlementQueries = {
        ) ga ON TRUE
        WHERE ($1::refund_status IS NULL OR rf.status = $1)
        ORDER BY rf.created_at DESC
-       LIMIT 100`,
-      [status ?? null]
+       LIMIT $2`,
+      [status ?? null, limit]
     );
     return result.rows;
   },
 
-  listSettlements: async (status?: SettlementStatus, db: Queryable = dbPool): Promise<MatchSettlement[]> => {
+  listSettlements: async (status?: SettlementStatus, limit = 25, db: Queryable = dbPool): Promise<MatchSettlement[]> => {
     const result = await db.query<MatchSettlement>(
       `SELECT
          s.*,
@@ -468,8 +468,8 @@ export const settlementQueries = {
        ) ga ON TRUE
        WHERE ($1::settlement_status IS NULL OR s.status = $1)
        ORDER BY s.created_at DESC
-       LIMIT 100`,
-      [status ?? null]
+       LIMIT $2`,
+      [status ?? null, limit]
     );
     return result.rows;
   },

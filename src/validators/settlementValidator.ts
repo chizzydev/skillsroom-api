@@ -71,25 +71,31 @@ export const refundParamsSchema = z.object({
 });
 
 export const settlementQueueQuerySchema = z.object({
-  status: z.enum(["reserved", "payout_pending", "completed", "cancelled"]).optional()
+  status: z.enum(["reserved", "payout_pending", "completed", "cancelled"]).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(25)
 });
 
 export const payoutQueueQuerySchema = z.object({
-  status: z.enum(["queued", "completed", "failed", "cancelled"]).optional()
+  status: z.enum(["queued", "completed", "failed", "cancelled"]).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(25)
 });
 
 export const refundQueueQuerySchema = z.object({
-  status: z.enum(["queued", "completed", "failed", "cancelled"]).optional()
+  status: z.enum(["queued", "completed", "failed", "cancelled"]).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(25)
 });
 
 export const tournamentSettlementQueueQuerySchema = z.object({
-  status: z.enum(["payout_pending", "completed", "cancelled"]).optional()
+  status: z.enum(["payout_pending", "completed", "cancelled"]).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(25)
 });
 
 export const tournamentPayoutQueueQuerySchema = z.object({
-  status: z.enum(["queued", "completed", "failed", "cancelled"]).optional()
+  status: z.enum(["queued", "completed", "failed", "cancelled"]).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(25)
 });
 
 export const tournamentRefundQueueQuerySchema = z.object({
-  status: z.enum(["queued", "completed", "failed", "cancelled"]).optional()
+  status: z.enum(["queued", "completed", "failed", "cancelled"]).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(25)
 });

@@ -1191,6 +1191,7 @@ export const tournamentQueries = {
 
   listPrizeContributions: async (
     status?: TournamentContributionStatus,
+    limit = 25,
     db: Queryable = dbPool
   ): Promise<Array<TournamentPrizeContribution & { tournament_title: string; entry_display_name: string | null }>> => {
     const result = await db.query<TournamentPrizeContribution & { tournament_title: string; entry_display_name: string | null }>(
@@ -1200,8 +1201,8 @@ export const tournamentQueries = {
        LEFT JOIN tournament_entries te ON te.id = tpc.tournament_entry_id
        WHERE ($1::tournament_contribution_status IS NULL OR tpc.status = $1)
        ORDER BY tpc.created_at DESC
-       LIMIT 100`,
-      [status ?? null]
+       LIMIT $2`,
+      [status ?? null, limit]
     );
     return result.rows;
   },
@@ -2258,6 +2259,7 @@ export const tournamentQueries = {
 
   listTournamentPayouts: async (
     status?: TournamentPayout["status"],
+    limit = 25,
     db: Queryable = dbPool
   ): Promise<Array<TournamentPayout & {
     tournament_title?: string | null;
@@ -2304,8 +2306,8 @@ export const tournamentQueries = {
        ) ga ON TRUE
        WHERE ($1::tournament_payout_status IS NULL OR tp.status = $1)
        ORDER BY tp.created_at DESC
-       LIMIT 100`,
-      [status ?? null]
+       LIMIT $2`,
+      [status ?? null, limit]
     );
     return result.rows;
   },
@@ -2384,6 +2386,7 @@ export const tournamentQueries = {
 
   listTournamentRefunds: async (
     status?: TournamentRefund["status"],
+    limit = 25,
     db: Queryable = dbPool
   ): Promise<Array<TournamentRefund & {
     tournament_title?: string | null;
@@ -2426,14 +2429,15 @@ export const tournamentQueries = {
        ) ga ON TRUE
        WHERE ($1::tournament_refund_status IS NULL OR tr.status = $1)
        ORDER BY tr.created_at DESC
-       LIMIT 100`,
-      [status ?? null]
+       LIMIT $2`,
+      [status ?? null, limit]
     );
     return result.rows;
   },
 
   listTournamentSettlements: async (
     status?: TournamentSettlement["status"],
+    limit = 25,
     db: Queryable = dbPool
   ): Promise<Array<TournamentSettlement & { tournament_title?: string | null }>> => {
     const result = await db.query<TournamentSettlement & { tournament_title?: string | null }>(
@@ -2442,8 +2446,8 @@ export const tournamentQueries = {
        JOIN tournaments t ON t.id = ts.tournament_id
        WHERE ($1::tournament_settlement_status IS NULL OR ts.status = $1)
        ORDER BY ts.created_at DESC
-       LIMIT 100`,
-      [status ?? null]
+       LIMIT $2`,
+      [status ?? null, limit]
     );
     return result.rows;
   },

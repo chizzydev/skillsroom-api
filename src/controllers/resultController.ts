@@ -59,7 +59,10 @@ export const resultController = {
   },
 
   queue: async (req: Request, res: Response) => {
-    const claims = await resultReviewService.listResultQueue(req.query.status as ResultClaimStatus | undefined);
+    const claims = await resultReviewService.listResultQueue(
+      req.query.status as ResultClaimStatus | undefined,
+      Number(req.query.limit ?? 25)
+    );
     res.json(ok({ claims }));
   },
 

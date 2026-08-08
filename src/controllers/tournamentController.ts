@@ -206,7 +206,10 @@ export const tournamentController = {
   },
 
   contributionQueue: async (req: Request, res: Response) => {
-    const contributions = await tournamentService.listContributionQueue(req.query.status as never);
+    const contributions = await tournamentService.listContributionQueue(
+      req.query.status as never,
+      Number(req.query.limit ?? 25)
+    );
     res.json(ok({ contributions }));
   },
 

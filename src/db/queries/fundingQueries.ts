@@ -114,14 +114,15 @@ export const fundingQueries = {
 
   listSubmissions: async (
     status?: ManualFundingSubmissionStatus,
+    limit = 25,
     db: Queryable = dbPool
   ): Promise<ManualFundingSubmission[]> => {
     const result = await db.query<ManualFundingSubmission>(
       `SELECT * FROM manual_funding_submissions
        WHERE ($1::manual_funding_submission_status IS NULL OR status = $1)
        ORDER BY created_at DESC
-       LIMIT 100`,
-      [status ?? null]
+       LIMIT $2`,
+      [status ?? null, limit]
     );
     return result.rows;
   },

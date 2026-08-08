@@ -121,13 +121,13 @@ export const resultQueries = {
     return result.rows;
   },
 
-  listClaims: async (status?: ResultClaimStatus, db: Queryable = dbPool): Promise<MatchResultClaim[]> => {
+  listClaims: async (status?: ResultClaimStatus, limit = 25, db: Queryable = dbPool): Promise<MatchResultClaim[]> => {
     const result = await db.query<MatchResultClaim>(
       `SELECT * FROM match_result_claims
        WHERE ($1::result_claim_status IS NULL OR status = $1)
        ORDER BY created_at DESC
-       LIMIT 100`,
-      [status ?? null]
+       LIMIT $2`,
+      [status ?? null, limit]
     );
     return result.rows;
   },
