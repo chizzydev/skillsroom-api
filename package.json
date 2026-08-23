@@ -23,6 +23,7 @@
     "db:verify": "tsx src/db/verify.ts",
     "db:profile:chat": "tsx src/workers/chat-db-profile.ts",
     "db:cleanup:prelaunch-fixtures": "tsx src/workers/prelaunch-fixture-cleanup.ts",
+    "db:cleanup:synthetic-accounts": "tsx src/workers/synthetic-test-account-cleanup.ts",
     "db:seed:chat-heavy": "tsx src/workers/chat-heavy-fixture.ts",
     "chat:load": "tsx src/workers/chat-load-harness.ts",
     "chat:load:matrix": "tsx src/workers/chat-scale-matrix.ts"

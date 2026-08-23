@@ -3,6 +3,7 @@ import { authQueries } from "../db/queries/authQueries.js";
 import { appUserQueries } from "../db/queries/appUserQueries.js";
 import { teamQueries } from "../db/queries/teamQueries.js";
 import type { AuthAttemptContext, AuthenticatedUser, UserRole } from "../types/auth.js";
+import { isSyntheticTestEmail } from "../utils/accountEmail.js";
 import { AppError } from "../utils/AppError.js";
 
 type AssignableRole = Exclude<UserRole, "owner">;
@@ -42,6 +43,9 @@ export const teamService = {
       }
       if (target.status === "disabled") {
         throw new AppError("This account is retired and cannot be assigned a team role.", 409, "TEAM_ACCOUNT_RETIRED");
+      }
+      if (isSyntheticTestEmail(target.email)) {
+        throw new AppError("Test accounts cannot be assigned a team role.", 409, "TEAM_TEST_ACCOUNT_ROLE_PROTECTED");
       }
       if (await teamQueries.isAnalyticsExcluded(target.id, client)) {
         throw new AppError("This account is excluded from production analytics. Restore it before assigning team access.", 409, "TEAM_ACCOUNT_EXCLUDED");

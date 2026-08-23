@@ -102,6 +102,10 @@ export const teamQueries = {
          CASE
            WHEN u.status = 'disabled' THEN 'disabled'
            WHEN aeu.user_id IS NOT NULL THEN 'test_excluded'
+           WHEN LOWER(COALESCE(u.email, '')) LIKE '%@skillrooms.local'
+             OR LOWER(COALESCE(u.email, '')) LIKE '%@skillrooms.test'
+             OR LOWER(COALESCE(u.email, '')) LIKE '%@example.com'
+             THEN 'test_excluded'
            WHEN u.role IN ('support', 'moderator', 'admin', 'owner') THEN 'staff_internal'
            ELSE 'real_user'
          END AS account_label

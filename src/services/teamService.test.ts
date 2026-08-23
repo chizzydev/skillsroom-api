@@ -79,7 +79,7 @@ describe("teamService", () => {
   it("does not assign team roles to analytics-excluded accounts", async () => {
     const client = mockClient();
     vi.mocked(dbPool.connect).mockResolvedValue(client as never);
-    vi.mocked(appUserQueries.findById).mockResolvedValue(target);
+    vi.mocked(appUserQueries.findById).mockResolvedValue({ ...target, email: "excluded-player@gmail.com" });
     vi.mocked(teamQueries.isAnalyticsExcluded).mockResolvedValue(true);
 
     await expect(
@@ -90,6 +90,25 @@ describe("teamService", () => {
         note: "Support coverage"
       })
     ).rejects.toMatchObject({ code: "TEAM_ACCOUNT_EXCLUDED" });
+
+    expect(teamQueries.setAppUserRole).not.toHaveBeenCalled();
+    expect(client.query).toHaveBeenCalledWith("ROLLBACK");
+    expect(client.release).toHaveBeenCalled();
+  });
+
+  it("does not assign team roles to synthetic-domain accounts", async () => {
+    const client = mockClient();
+    vi.mocked(dbPool.connect).mockResolvedValue(client as never);
+    vi.mocked(appUserQueries.findById).mockResolvedValue(target);
+
+    await expect(
+      teamService.updateRole({
+        actor,
+        userId: target.id,
+        role: "support",
+        note: "Support coverage"
+      })
+    ).rejects.toMatchObject({ code: "TEAM_TEST_ACCOUNT_ROLE_PROTECTED" });
 
     expect(teamQueries.setAppUserRole).not.toHaveBeenCalled();
     expect(client.query).toHaveBeenCalledWith("ROLLBACK");
